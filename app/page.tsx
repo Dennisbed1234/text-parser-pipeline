@@ -11,6 +11,28 @@ export default function Dashboard() {
   const [history, setHistory] = useState<any[]>([]);
   const [error, setError] = useState('');
 
+  // 1. Load saved credentials from browser storage on initial page load
+  useEffect(() => {
+    const savedToken = localStorage.getItem('saved_bot_token');
+    const savedChatId = localStorage.getItem('saved_chat_id');
+    if (savedToken) setBotToken(savedToken);
+    if (savedChatId) setChatId(savedChatId);
+    fetchHistory();
+  }, []);
+
+  // Handlers that update state and save to localStorage simultaneously
+  const handleTokenChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const val = e.target.value;
+    setBotToken(val);
+    localStorage.setItem('saved_bot_token', val);
+  };
+
+  const handleChatIdChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const val = e.target.value;
+    setChatId(val);
+    localStorage.setItem('saved_chat_id', val);
+  };
+
   // Fetch past execution history from Neon on load
   const fetchHistory = async () => {
     try {
@@ -23,10 +45,6 @@ export default function Dashboard() {
       console.error('Failed to load history', err);
     }
   };
-
-  useEffect(() => {
-    fetchHistory();
-  }, []);
 
   const handleRunPipeline = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -75,7 +93,7 @@ export default function Dashboard() {
           <input
             type="text"
             value={botToken}
-            onChange={(e) => setBotToken(e.target.value)}
+            onChange={handleTokenChange}
             placeholder="123456789:ABCdefGhIJKlmNoPQRsTUVwxyZ"
             style={{ width: '100%', padding: '10px', borderRadius: '4px', border: '1px solid #ccc' }}
           />
@@ -86,7 +104,7 @@ export default function Dashboard() {
           <input
             type="text"
             value={chatId}
-            onChange={(e) => setChatId(e.target.value)}
+            onChange={handleChatIdChange}
             placeholder="-100123456789"
             style={{ width: '100%', padding: '10px', borderRadius: '4px', border: '1px solid #ccc' }}
           />
@@ -107,7 +125,7 @@ export default function Dashboard() {
         </div>
       )}
 
-            {result && (
+      {result && (
         <div style={{ marginTop: '20px', padding: '15px', background: '#e8f5e9', border: '1px solid #c8e6c9', borderRadius: '4px', color: '#1b5e20' }}>
           <h3 style={{ marginTop: 0, color: '#1b5e20' }}>Latest Run Results ({result.count} found)</h3>
           <ul style={{ maxHeight: '150px', overflowY: 'auto', paddingLeft: '20px', color: '#2e7d32' }}>
