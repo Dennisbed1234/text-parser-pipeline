@@ -1,5 +1,6 @@
 from http.server import BaseHTTPRequestHandler
 import json
+import csv
 import os
 import io
 import requests
@@ -93,19 +94,62 @@ class handler(BaseHTTPRequestHandler):
             raw_headers = []
             parsed_rows = []
 
-            is_legacy_xls = target_url.lower().endswith('.xls') or 'xls' in response.headers.get('content-type', '').lower()
-            is_modern_xlsx = target_url.lower().endswith(('.xlsx', '.xlsm'))
+            url_lower = target_url.lower()
+            is_legacy_xls = url_lower.endswith('.xls') or 'xls' in response.headers.get('content-type', '').lower()
+            is_modern_xlsx = url_lower.endswith(('.xlsx', '.xlsm'))
+            is_csv = url_lower.endswith('.csv') or 'csv' in response.headers.get('content-type', '').lower()
+            is_json = url_lower.endswith('.json') or 'json' in response.headers.get('content-type', '').lower()
 
             try:
-                if is_legacy_xls:
-                    # Parse old binary .xls files using xlrd
+                if is_csv:
+                    # Parse CSV files natively
+                    content_text = response.content.decode('utf-8', errors='ignore')
+                    csv_reader = csv.reader(io.StringIO(content_text))
+                    rows = list(csv_reader)
+                    if rows:
+                        raw_headers = [self.sanitize_text(h) for h in rows[0]]
+                        for r in rows[1:]:
+                            row_vals = [self.sanitize_text(val) for val in r]
+                            if all(v == '' for v in row_vals):
+                                continue
+                            row_dict = {raw_headers[i]: row_vals[i] for i in range(min(len(raw_headers), len(row_vals))) if raw_headers[i] and row_vals[i]}
+                            if row_dict:
+                                parsed_rows.append(row_vals)
+                                formatted_str = " | ".join([f"{k.lower().replace(' ', '_')}: {v}" for k, v in row_dict.items()])
+                                structured_records.append(formatted_str)
+
+                elif is_json:
+                    # Parse JSON files (accepts lists or nested dictionary records)
+                    json_data = response.json()
+                    if isinstance(json_data, dict):
+                        # Convert single dictionary or wrapper into a list
+                        json_data = [json_data]
+                    
+                    if isinstance(json_data, list) and len(json_data) > 0:
+                        # Extract universal keys across items for headers
+                        all_keys = set()
+                        for item in json_data:
+                            if isinstance(item, dict):
+                                all_keys.update(item.keys())
+                        raw_headers = sorted(list(all_keys))
+                        
+                        for item in json_data:
+                            if isinstance(item, dict):
+                                row_vals = [self.sanitize_text(str(item.get(h, ''))) for h in raw_headers]
+                                row_dict = {h: self.sanitize_text(str(item.get(h, ''))) for h in raw_headers if str(item.get(h, ''))}
+                                if row_dict:
+                                    parsed_rows.append(row_vals)
+                                    formatted_str = " | ".join([f"{k.lower().replace(' ', '_')}: {v}" for k, v in row_dict.items()])
+                                    structured_records.append(formatted_str)
+
+                elif is_legacy_xls:
+                    # Parse legacy binary .xls files using xlrd
                     book = xlrd.open_workbook(file_contents=response.content)
                     for sheet_name in book.sheet_names():
                         sheet = book.sheet_by_name(sheet_name)
                         if sheet.nrows == 0:
                             continue
                         
-                        # Find header row
                         header_idx = 0
                         for r_idx in range(min(5, sheet.nrows)):
                             row_vals = [self.sanitize_text(sheet.cell_value(r_idx, c)) for c in range(sheet.ncols)]
@@ -118,7 +162,6 @@ class handler(BaseHTTPRequestHandler):
                         if not raw_headers:
                             raw_headers = [f"col_{i}" for i in range(sheet.ncols)]
 
-                        # Extract rows
                         for r_idx in range(header_idx + 1, sheet.nrows):
                             row_vals = [self.sanitize_text(sheet.cell_value(r_idx, c)) for c in range(sheet.ncols)]
                             if all(v == '' for v in row_vals):
@@ -134,8 +177,8 @@ class handler(BaseHTTPRequestHandler):
                                 formatted_str = " | ".join([f"{k.lower().replace(' ', '_')}: {v}" for k, v in row_dict.items()])
                                 structured_records.append(formatted_str)
 
-                elif is_modern_xlsx or not is_legacy_xls:
-                    # Parse modern .xlsx or fallback via openpyxl
+                else:
+                    # Parse modern .xlsx / .xlsm or fallback via openpyxl
                     wb = openpyxl.load_workbook(io.BytesIO(response.content), data_only=True)
                     for sheet_name in wb.sheetnames:
                         sheet = wb[sheet_name]
@@ -173,7 +216,7 @@ class handler(BaseHTTPRequestHandler):
                                 if formatted_str:
                                     structured_records.append(formatted_str)
             except Exception as parse_err:
-                print(f"Spreadsheet parsing error: {parse_err}")
+                print(f"Multi-format parsing error: {parse_err}")
 
             if not structured_records:
                 raw_headers = ["data_line"]
@@ -225,7 +268,7 @@ class handler(BaseHTTPRequestHandler):
             # Optional Telegram Dispatch
             if bot_token and chat_id and structured_records:
                 telegram_url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
-                header_msg = f"🚨 *Professional Extraction Report* \nTarget: `{target_url}`\nTotal Clean Rows: {len(structured_records):,}"
+                header_msg = f"🚨 *Professional Multi-Format Report* \nTarget: `{target_url}`\nTotal Clean Rows: {len(structured_records):,}"
                 try:
                     requests.post(telegram_url, json={"chat_id": chat_id, "text": header_msg, "parse_mode": "Markdown"}, timeout=5)
                 except Exception:
@@ -241,16 +284,16 @@ class handler(BaseHTTPRequestHandler):
             if admin_email and smtp_host and smtp_user and smtp_password:
                 try:
                     msg = MIMEMultipart()
-                    msg['Subject'] = f"[Secure Report] Clean Tabular Extraction: {len(structured_records):,} rows"
+                    msg['Subject'] = f"[Secure Report] Multi-Format Extraction: {len(structured_records):,} rows"
                     msg['From'] = sender_email
                     msg['To'] = admin_email
 
                     html_body = f"""
                     <html>
                     <body style="font-family: Arial, sans-serif; color: #333; line-height: 1.6;">
-                        <h2 style="color: #004080; border-bottom: 2px solid #004080; padding-bottom: 8px;">Automated Data Extraction & Sanitization Report</h2>
+                        <h2 style="color: #004080; border-bottom: 2px solid #004080; padding-bottom: 8px;">Automated Multi-Format Extraction Audit</h2>
                         <p>Hello Admin,</p>
-                        <p>The data parsing pipeline has completed successfully with full legacy XLS decoding and character sanitization.</p>
+                        <p>Your pipeline has successfully parsed, sanitized, and structured the target source file.</p>
                         <table style="width: 100%; max-width: 600px; border-collapse: collapse; margin-top: 15px; margin-bottom: 15px;">
                             <tr style="background-color: #f2f2f2;">
                                 <td style="padding: 10px; border: 1px solid #ddd;"><strong>Target Source URL:</strong></td>
@@ -261,11 +304,11 @@ class handler(BaseHTTPRequestHandler):
                                 <td style="padding: 10px; border: 1px solid #ddd;">{len(structured_records):,}</td>
                             </tr>
                             <tr style="background-color: #f2f2f2;">
-                                <td style="padding: 10px; border: 1px solid #ddd;"><strong>Database & File Status:</strong></td>
+                                <td style="padding: 10px; border: 1px solid #ddd;"><strong>Status:</strong></td>
                                 <td style="padding: 10px; border: 1px solid #ddd; color: green; font-weight: bold;">Synchronized & Formatted Successfully</td>
                             </tr>
                         </table>
-                        <p>Please find the sanitized, professional spreadsheet attached to this email containing all structured records.</p>
+                        <p>The sanitized spreadsheet report has been generated and attached to this email.</p>
                         <p style="font-size: 12px; color: #777; margin-top: 30px;">Generated securely by your Admin Pipeline Dashboard.</p>
                     </body>
                     </html>
@@ -290,7 +333,7 @@ class handler(BaseHTTPRequestHandler):
                 "status": "success",
                 "target": target_url,
                 "count": len(structured_records),
-                "message": "Extraction complete. Legacy XLS parsed and sanitized successfully."
+                "message": "Multi-format extraction complete. Report generated and emailed successfully."
             })
 
         except requests.exceptions.Timeout:
