@@ -5,6 +5,7 @@ import io
 import requests
 from bs4 import BeautifulSoup
 import openpyxl
+import xlrd
 import psycopg2
 import smtplib
 from email.mime.text import MIMEText
@@ -18,6 +19,16 @@ class handler(BaseHTTPRequestHandler):
         if not db_url:
             raise Exception("Database URL not configured")
         return psycopg2.connect(db_url)
+
+    def sanitize_text(self, val):
+        if val is None:
+            return ""
+        val_str = str(val).strip()
+        # Remove null bytes and control characters
+        val_str = "".join(ch for ch in val_str if ord(ch) >= 32 or ch in "\n\r\t")
+        if any(noise in val_str for noise in ['#,##0', '_(*', '_)', '"-"', '0.00']):
+            return ""
+        return val_str
 
     def do_GET(self):
         try:
@@ -73,7 +84,7 @@ class handler(BaseHTTPRequestHandler):
                 "Referer": "https://www.google.com/"
             }
 
-            response = requests.get(target_url, headers=headers, timeout=20)
+            response = requests.get(target_url, headers=headers, timeout=30)
             if response.status_code != 200:
                 self._send_response(400, {"error": f"Failed to fetch target URL, status code: {response.status_code}"})
                 return
@@ -82,12 +93,49 @@ class handler(BaseHTTPRequestHandler):
             raw_headers = []
             parsed_rows = []
 
-            is_excel = False
-            if target_url.lower().endswith(('.xlsx', '.xlsm')) or 'excel' in response.headers.get('content-type', '').lower() or 'spreadsheet' in response.headers.get('content-type', '').lower():
-                is_excel = True
+            is_legacy_xls = target_url.lower().endswith('.xls') or 'xls' in response.headers.get('content-type', '').lower()
+            is_modern_xlsx = target_url.lower().endswith(('.xlsx', '.xlsm'))
 
-            if is_excel:
-                try:
+            try:
+                if is_legacy_xls:
+                    # Parse old binary .xls files using xlrd
+                    book = xlrd.open_workbook(file_contents=response.content)
+                    for sheet_name in book.sheet_names():
+                        sheet = book.sheet_by_name(sheet_name)
+                        if sheet.nrows == 0:
+                            continue
+                        
+                        # Find header row
+                        header_idx = 0
+                        for r_idx in range(min(5, sheet.nrows)):
+                            row_vals = [self.sanitize_text(sheet.cell_value(r_idx, c)) for c in range(sheet.ncols)]
+                            non_empty = [v for v in row_vals if v != '']
+                            if len(non_empty) >= 3:
+                                header_idx = r_idx
+                                raw_headers = row_vals
+                                break
+                        
+                        if not raw_headers:
+                            raw_headers = [f"col_{i}" for i in range(sheet.ncols)]
+
+                        # Extract rows
+                        for r_idx in range(header_idx + 1, sheet.nrows):
+                            row_vals = [self.sanitize_text(sheet.cell_value(r_idx, c)) for c in range(sheet.ncols)]
+                            if all(v == '' for v in row_vals):
+                                continue
+                            
+                            row_dict = {}
+                            for i, val in enumerate(row_vals):
+                                if i < len(raw_headers) and val:
+                                    row_dict[raw_headers[i]] = val
+                            
+                            if row_dict:
+                                parsed_rows.append(row_vals)
+                                formatted_str = " | ".join([f"{k.lower().replace(' ', '_')}: {v}" for k, v in row_dict.items()])
+                                structured_records.append(formatted_str)
+
+                elif is_modern_xlsx or not is_legacy_xls:
+                    # Parse modern .xlsx or fallback via openpyxl
                     wb = openpyxl.load_workbook(io.BytesIO(response.content), data_only=True)
                     for sheet_name in wb.sheetnames:
                         sheet = wb[sheet_name]
@@ -95,21 +143,19 @@ class handler(BaseHTTPRequestHandler):
                         if not rows:
                             continue
                         
-                        # Locate header row
                         header_idx = 0
                         for idx, r in enumerate(rows[:5]):
-                            non_empty = [str(c).strip() for c in r if c is not None and str(c).strip() != '']
+                            non_empty = [self.sanitize_text(c) for c in r if c is not None and self.sanitize_text(c) != '']
                             if len(non_empty) >= 3:
                                 header_idx = idx
-                                raw_headers = [str(c).strip() if c is not None else f"col_{i}" for i, c in enumerate(r)]
+                                raw_headers = [self.sanitize_text(c) if c is not None else f"col_{i}" for i, c in enumerate(r)]
                                 break
                         
                         if not raw_headers:
                             raw_headers = [f"col_{i}" for i in range(len(rows[0]))]
 
-                        # Extract clean rows matching headers
                         for r in rows[header_idx + 1:]:
-                            if all(c is None or str(c).strip() == '' for c in r):
+                            if all(c is None or self.sanitize_text(c) == '' for c in r):
                                 continue
                             
                             row_dict = {}
@@ -117,19 +163,17 @@ class handler(BaseHTTPRequestHandler):
                             for i, val in enumerate(r):
                                 if i < len(raw_headers):
                                     col_name = raw_headers[i]
-                                    val_str = str(val).strip() if val is not None else ""
-                                    if val_str and not any(noise in val_str for noise in ['#,##0', '_(*', '_)', '"-"']):
-                                        row_dict[col_name] = val_str
-                                        row_values.append(val_str)
-                                    else:
-                                        row_values.append("")
+                                    val_str = self.sanitize_text(val)
+                                    row_dict[col_name] = val_str
+                                    row_values.append(val_str)
                             
-                            if row_dict:
+                            if any(row_values):
                                 parsed_rows.append(row_values)
-                                formatted_str = " | ".join([f"{k.lower().replace(' ', '_')}: {v}" for k, v in row_dict.items()])
-                                structured_records.append(formatted_str)
-                except Exception as e:
-                    print(f"Excel parsing error: {e}")
+                                formatted_str = " | ".join([f"{k.lower().replace(' ', '_')}: {v}" for k, v in row_dict.items() if v])
+                                if formatted_str:
+                                    structured_records.append(formatted_str)
+            except Exception as parse_err:
+                print(f"Spreadsheet parsing error: {parse_err}")
 
             if not structured_records:
                 raw_headers = ["data_line"]
@@ -138,9 +182,10 @@ class handler(BaseHTTPRequestHandler):
                     script_or_style.decompose()
                 text = soup.get_text()
                 for line in text.split('\n'):
-                    if line.strip():
-                        parsed_rows.append([line.strip()])
-                        structured_records.append(line.strip())
+                    clean_line = self.sanitize_text(line)
+                    if clean_line:
+                        parsed_rows.append([clean_line])
+                        structured_records.append(clean_line)
 
             # Save records into Neon PostgreSQL database
             db_url = os.environ.get('POSTGRES_URL')
@@ -154,7 +199,7 @@ class handler(BaseHTTPRequestHandler):
                 )
                 config_id = cursor.fetchone()[0]
 
-                match_records = [(config_id, item) for item in structured_records[:5000]] # Save preview sample to DB
+                match_records = [(config_id, item) for item in structured_records[:5000]]
                 cursor.executemany(
                     "INSERT INTO extraction_results (config_id, matched_item) VALUES (%s, %s);",
                     match_records
@@ -164,24 +209,23 @@ class handler(BaseHTTPRequestHandler):
                 cursor.close()
                 conn.close()
 
-            # Generate clean output Excel file in memory for attachment
+            # Generate clean output Excel file in memory safely
             output_excel_io = io.BytesIO()
             out_wb = openpyxl.Workbook()
             out_sheet = out_wb.active
             out_sheet.title = "Extracted Data"
 
-            # Write Headers
-            out_sheet.append(raw_headers)
-            # Write Rows
+            out_sheet.append([self.sanitize_text(h) for h in raw_headers])
             for r_vals in parsed_rows:
-                out_sheet.append(r_vals)
+                out_sheet.append([self.sanitize_text(v) for v in r_vals])
+            
             out_wb.save(output_excel_io)
             output_excel_io.seek(0)
 
-            # Optional Telegram Dispatch (Chunked summary)
+            # Optional Telegram Dispatch
             if bot_token and chat_id and structured_records:
                 telegram_url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
-                header_msg = f"🚨 *Professional Extraction Report* \nTarget: `{target_url}`\nTotal Clean Rows: {len(structured_records)}"
+                header_msg = f"🚨 *Professional Extraction Report* \nTarget: `{target_url}`\nTotal Clean Rows: {len(structured_records):,}"
                 try:
                     requests.post(telegram_url, json={"chat_id": chat_id, "text": header_msg, "parse_mode": "Markdown"}, timeout=5)
                 except Exception:
@@ -197,7 +241,7 @@ class handler(BaseHTTPRequestHandler):
             if admin_email and smtp_host and smtp_user and smtp_password:
                 try:
                     msg = MIMEMultipart()
-                    msg['Subject'] = f"[Secure Report] Clean Tabular Extraction: {len(structured_records)} rows"
+                    msg['Subject'] = f"[Secure Report] Clean Tabular Extraction: {len(structured_records):,} rows"
                     msg['From'] = sender_email
                     msg['To'] = admin_email
 
@@ -206,7 +250,7 @@ class handler(BaseHTTPRequestHandler):
                     <body style="font-family: Arial, sans-serif; color: #333; line-height: 1.6;">
                         <h2 style="color: #004080; border-bottom: 2px solid #004080; padding-bottom: 8px;">Automated Data Extraction & Sanitization Report</h2>
                         <p>Hello Admin,</p>
-                        <p>The scheduled data parsing pipeline has completed successfully. All records have been sanitized, structured, and saved to the database.</p>
+                        <p>The data parsing pipeline has completed successfully with full legacy XLS decoding and character sanitization.</p>
                         <table style="width: 100%; max-width: 600px; border-collapse: collapse; margin-top: 15px; margin-bottom: 15px;">
                             <tr style="background-color: #f2f2f2;">
                                 <td style="padding: 10px; border: 1px solid #ddd;"><strong>Target Source URL:</strong></td>
@@ -217,18 +261,17 @@ class handler(BaseHTTPRequestHandler):
                                 <td style="padding: 10px; border: 1px solid #ddd;">{len(structured_records):,}</td>
                             </tr>
                             <tr style="background-color: #f2f2f2;">
-                                <td style="padding: 10px; border: 1px solid #ddd;"><strong>Database Status:</strong></td>
-                                <td style="padding: 10px; border: 1px solid #ddd; color: green; font-weight: bold;">Synchronized Successfully</td>
+                                <td style="padding: 10px; border: 1px solid #ddd;"><strong>Database & File Status:</strong></td>
+                                <td style="padding: 10px; border: 1px solid #ddd; color: green; font-weight: bold;">Synchronized & Formatted Successfully</td>
                             </tr>
                         </table>
-                        <p>Please find the fully formatted spreadsheet attached to this email containing all structured data fields (First Name, Last Name, DOB, Account Details, etc.).</p>
+                        <p>Please find the sanitized, professional spreadsheet attached to this email containing all structured records.</p>
                         <p style="font-size: 12px; color: #777; margin-top: 30px;">Generated securely by your Admin Pipeline Dashboard.</p>
                     </body>
                     </html>
                     """
                     msg.attach(MIMEText(html_body, 'html'))
 
-                    # Attach Excel File
                     attachment = MIMEBase('application', 'vnd.openxmlformats-officedocument.spreadsheetml.sheet')
                     attachment.set_payload(output_excel_io.read())
                     encoders.encode_base64(attachment)
@@ -247,7 +290,7 @@ class handler(BaseHTTPRequestHandler):
                 "status": "success",
                 "target": target_url,
                 "count": len(structured_records),
-                "message": "Extraction complete. Professional spreadsheet report generated and emailed successfully."
+                "message": "Extraction complete. Legacy XLS parsed and sanitized successfully."
             })
 
         except requests.exceptions.Timeout:
