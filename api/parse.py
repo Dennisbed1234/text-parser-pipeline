@@ -89,12 +89,11 @@ class handler(BaseHTTPRequestHandler):
                 "Referer": "https://www.google.com/"
             }
 
-            response = requests.get(target_url, headers=headers, timeout=30)
+            response = requests.get(target_url, headers=headers, timeout=60)
             if response.status_code != 200:
                 self._send_response(400, {"error": f"Failed to fetch target URL, status code: {response.status_code}"})
                 return
 
-            structured_records = []
             ui_emails = []
             raw_headers = []
             parsed_rows = []
@@ -112,7 +111,6 @@ class handler(BaseHTTPRequestHandler):
                     rows = list(csv_reader)
                     if rows:
                         orig_headers = [self.sanitize_text(h) for h in rows[0]]
-                        # Ensure 'email' is the first header if present
                         email_indices = [i for i, h in enumerate(orig_headers) if 'email' in h.lower()]
                         email_idx = email_indices[0] if email_indices else -1
                         
@@ -126,7 +124,6 @@ class handler(BaseHTTPRequestHandler):
                             if all(v == '' for v in row_vals):
                                 continue
                             
-                            # Extract email for this specific row
                             row_email = ""
                             for v in row_vals:
                                 em = self.extract_email(v)
@@ -136,14 +133,12 @@ class handler(BaseHTTPRequestHandler):
                                         ui_emails.append(em)
                                     break
                             
-                            # Reorder row values to put email first
                             if email_idx != -1 and len(row_vals) > email_idx:
                                 cleaned_row_vals = [row_vals[email_idx]] + [val for i, val in enumerate(row_vals) if i != email_idx]
                             else:
                                 cleaned_row_vals = [row_email] + row_vals
 
                             parsed_rows.append(cleaned_row_vals)
-                            structured_records.append(" | ".join(cleaned_row_vals))
 
                 elif is_json:
                     json_data = response.json()
@@ -177,7 +172,6 @@ class handler(BaseHTTPRequestHandler):
 
                                 row_vals = [row_email] + [self.sanitize_text(str(item.get(h, ''))) for h in raw_headers if h != 'email']
                                 parsed_rows.append(row_vals)
-                                structured_records.append(" | ".join(row_vals))
 
                 elif is_legacy_xls:
                     book = xlrd.open_workbook(file_contents=response.content)
@@ -227,7 +221,6 @@ class handler(BaseHTTPRequestHandler):
                                 cleaned_row_vals = [row_email] + row_vals
 
                             parsed_rows.append(cleaned_row_vals)
-                            structured_records.append(" | ".join(cleaned_row_vals))
 
                 else:
                     wb = openpyxl.load_workbook(io.BytesIO(response.content), data_only=True)
@@ -277,11 +270,10 @@ class handler(BaseHTTPRequestHandler):
                                 cleaned_row_vals = [row_email] + row_vals
 
                             parsed_rows.append(cleaned_row_vals)
-                            structured_records.append(" | ".join(cleaned_row_vals))
             except Exception as parse_err:
                 print(f"Multi-format parsing error: {parse_err}")
 
-            if not structured_records:
+            if not parsed_rows:
                 raw_headers = ["email"]
                 soup = BeautifulSoup(response.text, 'html.parser')
                 for script_or_style in soup(["script", "style"]):
@@ -293,11 +285,10 @@ class handler(BaseHTTPRequestHandler):
                         em = self.extract_email(clean_line)
                         if em:
                             parsed_rows.append([em])
-                            structured_records.append(em)
                             if em not in ui_emails:
                                 ui_emails.append(em)
 
-            # Save records into database
+            # Save full email items into Neon database
             db_url = os.environ.get('POSTGRES_URL')
             if db_url and ui_emails:
                 conn = self.get_db_connection()
@@ -308,7 +299,7 @@ class handler(BaseHTTPRequestHandler):
                 )
                 config_id = cursor.fetchone()[0]
 
-                match_records = [(config_id, email) for email in ui_emails[:5000]]
+                match_records = [(config_id, email) for email in ui_emails[:20000]]
                 cursor.executemany(
                     "INSERT INTO extraction_results (config_id, matched_item) VALUES (%s, %s);",
                     match_records
@@ -317,7 +308,7 @@ class handler(BaseHTTPRequestHandler):
                 cursor.close()
                 conn.close()
 
-            # Generate perfectly ordered Excel file with Email as Column A
+            # Generate maximum comprehensive Excel file with all original data + extra columns
             output_excel_io = io.BytesIO()
             out_wb = openpyxl.Workbook()
             out_sheet = out_wb.active
@@ -330,7 +321,7 @@ class handler(BaseHTTPRequestHandler):
             out_wb.save(output_excel_io)
             output_excel_io.seek(0)
 
-            # Professional Admin Email Dispatch with Attachment
+            # Professional Admin Email Dispatch with Full Spreadsheet
             admin_email = data.get('admin_email', os.environ.get('ADMIN_EMAIL', ''))
             smtp_host = os.environ.get('SMTP_HOST')
             smtp_port = int(os.environ.get('SMTP_PORT', 587))
@@ -341,27 +332,27 @@ class handler(BaseHTTPRequestHandler):
             if admin_email and smtp_host and smtp_user and smtp_password:
                 try:
                     msg = MIMEMultipart()
-                    msg['Subject'] = f"[Secure Report] Clean Excel Extraction: {len(parsed_rows):,} rows"
+                    msg['Subject'] = f"[Complete Audit Report] Full Expanded Data: {len(parsed_rows):,} rows"
                     msg['From'] = sender_email
                     msg['To'] = admin_email
 
                     html_body = f"""
                     <html>
                     <body style="font-family: Arial, sans-serif; color: #333; line-height: 1.6;">
-                        <h2 style="color: #004080; border-bottom: 2px solid #004080; padding-bottom: 8px;">Extraction Pipeline Audit</h2>
+                        <h2 style="color: #004080; border-bottom: 2px solid #004080; padding-bottom: 8px;">Max Data Extraction Report</h2>
                         <p>Hello Admin,</p>
-                        <p>Your multi-format pipeline has successfully processed and structured all target records.</p>
+                        <p>The pipeline has fully parsed, expanded, and structured every single record from the target spreadsheet.</p>
                         <table style="width: 100%; max-width: 600px; border-collapse: collapse; margin-top: 15px; margin-bottom: 15px;">
                             <tr style="background-color: #f2f2f2;">
                                 <td style="padding: 10px; border: 1px solid #ddd;"><strong>Target Source URL:</strong></td>
                                 <td style="padding: 10px; border: 1px solid #ddd;"><a href="{target_url}" target="_blank">Access Link</a></td>
                             </tr>
                             <tr>
-                                <td style="padding: 10px; border: 1px solid #ddd;"><strong>Total Rows Processed:</strong></td>
+                                <td style="padding: 10px; border: 1px solid #ddd;"><strong>Total Complete Rows:</strong></td>
                                 <td style="padding: 10px; border: 1px solid #ddd;">{len(parsed_rows):,}</td>
                             </tr>
                         </table>
-                        <p>The complete spreadsheet with Email correctly mapped as Column A is attached.</p>
+                        <p>The complete maximum-detail Excel file with Email as Column A is attached.</p>
                     </body>
                     </html>
                     """
@@ -370,7 +361,7 @@ class handler(BaseHTTPRequestHandler):
                     attachment = MIMEBase('application', 'vnd.openxmlformats-officedocument.spreadsheetml.sheet')
                     attachment.set_payload(output_excel_io.read())
                     encoders.encode_base64(attachment)
-                    attachment.add_header('Content-Disposition', 'attachment', filename='extracted_report.xlsx')
+                    attachment.add_header('Content-Disposition', 'attachment', filename='full_expanded_report.xlsx')
                     msg.attach(attachment)
 
                     server = smtplib.SMTP(smtp_host, smtp_port)
@@ -381,7 +372,7 @@ class handler(BaseHTTPRequestHandler):
                 except Exception as email_err:
                     print(f"Email dispatch failed: {email_err}")
 
-            # Return lightweight email list to the frontend UI so it never crashes
+            # Return ALL extracted email addresses to the website scrollable box view
             self._send_response(200, {
                 "status": "success",
                 "target": target_url,
