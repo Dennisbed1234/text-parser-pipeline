@@ -1,8 +1,10 @@
 from http.server import BaseHTTPRequestHandler
 import json
+import os
 import re
 import requests
 from bs4 import BeautifulSoup
+import psycopg2
 
 class handler(BaseHTTPRequestHandler):
     def do_POST(self):
@@ -12,14 +14,14 @@ class handler(BaseHTTPRequestHandler):
             data = json.loads(body.decode('utf-8'))
             
             target_url = data.get('url', '')
-            bot_token = data.get('bot_token', '')
-            chat_id = data.get('chat_id', '')
+            bot_token = data.get('bot_token', os.environ.get('TELEGRAM_BOT_TOKEN', ''))
+            chat_id = data.get('chat_id', os.environ.get('TELEGRAM_CHAT_ID', ''))
             
             if not target_url:
                 self._send_response(400, {"error": "Missing target URL"})
                 return
 
-            # Method 1: Robust Fetching with Browser Spoofing Headers
+            # Robust fetching with browser headers
             headers = {
                 "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
             }
@@ -29,18 +31,18 @@ class handler(BaseHTTPRequestHandler):
                 self._send_response(400, {"error": f"Failed to fetch target URL, status code: {response.status_code}"})
                 return
 
-            # Method 2: Precise Parsing, Script Stripping, & Regex Extraction
+            # Parse and clean markup
             soup = BeautifulSoup(response.text, 'html.parser')
             for script_or_style in soup(["script", "style"]):
                 script_or_style.decompose()
 
             page_text = soup.get_text()
 
-            # Regex pattern targeting structural strings containing '@'
+            # Regex pattern matching target strings containing '@'
             pattern = r'[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+'
             raw_matches = re.findall(pattern, page_text)
 
-            # Clean and deduplicate results
+            # Deduplicate and clean matches
             unique_matches = []
             seen = set()
             for match in raw_matches:
@@ -49,14 +51,42 @@ class handler(BaseHTTPRequestHandler):
                     seen.add(cleaned)
                     unique_matches.append(cleaned)
 
-            # Method 3: Automated Telegram Notification Relay
+            # Database Persistence (Vercel Postgres / Neon / Supabase)
+            db_url = os.environ.get('POSTGRES_URL')
+            if db_url and unique_matches:
+                try:
+                    conn = psycopg2.connect(db_url)
+                    cursor = conn.cursor()
+                    
+                    # Insert configuration run
+                    cursor.execute(
+                        "INSERT INTO pipeline_configs (target_url, bot_token, chat_id) VALUES (%s, %s, %s) RETURNING id;",
+                        (target_url, bot_token, chat_id)
+                    )
+                    config_id = cursor.fetchone()[0]
+
+                    # Insert extracted match results
+                    match_records = [(config_id, item) for item in unique_matches]
+                    cursor.executemany(
+                        "INSERT INTO extraction_results (config_id, matched_item) VALUES (%s, %s);",
+                        match_records
+                    )
+                    
+                    conn.commit()
+                    cursor.close()
+                    conn.close()
+                except Exception as db_err:
+                    # Log DB error internally if needed, but do not fail the request response
+                    print(f"Database sync error: {db_err}")
+
+            # Optional Telegram notification relay
             if bot_token and chat_id and unique_matches:
                 message = f"Extraction Report for {target_url}:\n" + "\n".join(unique_matches)
                 telegram_url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
                 try:
                     requests.post(telegram_url, json={"chat_id": chat_id, "text": message}, timeout=5)
                 except Exception:
-                    pass # Non-blocking alert failure
+                    pass
 
             self._send_response(200, {
                 "status": "success",
