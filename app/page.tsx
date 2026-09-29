@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 
 export default function Dashboard() {
   const [url, setUrl] = useState('');
@@ -8,7 +8,25 @@ export default function Dashboard() {
   const [chatId, setChatId] = useState('');
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<any>(null);
+  const [history, setHistory] = useState<any[]>([]);
   const [error, setError] = useState('');
+
+  // Fetch past execution history from Neon on load
+  const fetchHistory = async () => {
+    try {
+      const res = await fetch('/api/parse');
+      const data = await res.json();
+      if (res.ok && data.history) {
+        setHistory(data.history);
+      }
+    } catch (err) {
+      console.error('Failed to load history', err);
+    }
+  };
+
+  useEffect(() => {
+    fetchHistory();
+  }, []);
 
   const handleRunPipeline = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -26,6 +44,7 @@ export default function Dashboard() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to process request');
       setResult(data);
+      fetchHistory(); // Refresh history table automatically
     } catch (err: any) {
       setError(err.message);
     } finally {
@@ -34,9 +53,9 @@ export default function Dashboard() {
   };
 
   return (
-    <main style={{ maxWidth: '700px', margin: '40px auto', fontFamily: 'sans-serif', padding: '20px' }}>
+    <main style={{ maxWidth: '800px', margin: '40px auto', fontFamily: 'sans-serif', padding: '20px' }}>
       <h1>Parser & Admin Dashboard</h1>
-      <p style={{ color: '#666' }}>Manage extraction targets and configure notification sync parameters.</p>
+      <p style={{ color: '#666' }}>Manage extraction targets, trigger alerts, and audit historical results.</p>
 
       <form onSubmit={handleRunPipeline} style={{ display: 'flex', flexDirection: 'column', gap: '15px', marginTop: '20px' }}>
         <div>
@@ -90,12 +109,36 @@ export default function Dashboard() {
 
       {result && (
         <div style={{ marginTop: '20px', padding: '15px', background: '#e8f5e9', borderRadius: '4px' }}>
-          <h3>Extraction Results ({result.count} found)</h3>
-          <ul style={{ maxHeight: '200px', overflowY: 'auto', paddingLeft: '20px' }}>
+          <h3>Latest Run Results ({result.count} found)</h3>
+          <ul style={{ maxHeight: '150px', overflowY: 'auto', paddingLeft: '20px' }}>
             {result.matches.map((item: string, idx: number) => (
               <li key={idx} style={{ fontFamily: 'monospace' }}>{item}</li>
             ))}
           </ul>
+        </div>
+      )}
+
+      <hr style={{ margin: '40px 0', border: '0', borderTop: '1px solid #ddd' }} />
+
+      <h2>Execution Audit Trail (Neon Database)</h2>
+      {history.length === 0 ? (
+        <p style={{ color: '#777' }}>No historical runs recorded yet.</p>
+      ) : (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '15px', marginTop: '15px' }}>
+          {history.map((run) => (
+            <div key={run.id} style={{ border: '1px solid #ddd', padding: '15px', borderRadius: '6px', background: '#fafafa' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '8px' }}>
+                <strong style={{ color: '#0070f3' }}>{run.target_url}</strong>
+                <span style={{ fontSize: '0.85rem', color: '#666' }}>{run.created_at}</span>
+              </div>
+              <div style={{ fontSize: '0.9rem', color: '#444' }}>
+                <strong>Matches ({run.matches.length}):</strong>
+                <div style={{ fontFamily: 'monospace', background: '#fff', padding: '8px', borderRadius: '4px', marginTop: '5px', maxHeight: '100px', overflowY: 'auto', border: '1px solid #eee' }}>
+                  {run.matches.join(', ')}
+                </div>
+              </div>
+            </div>
+          ))}
         </div>
       )}
     </main>
