@@ -60,6 +60,7 @@ class handler(BaseHTTPRequestHandler):
                 self._send_response(400, {"error": "Missing target URL"})
                 return
 
+            # Upgraded browser headers to bypass 403 blocks & firewalls
             headers = {
                 "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
                 "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
@@ -74,8 +75,12 @@ class handler(BaseHTTPRequestHandler):
 
             page_text = ""
             
-            # Check if the target is an Excel file (.xlsx) or binary excel stream
-            if target_url.lower().endswith('.xlsx') or 'excel' in response.headers.get('content-type', '').lower() or 'spreadsheet' in response.headers.get('content-type', '').lower():
+            # Determine if target is an Excel spreadsheet or standard web page
+            is_excel = False
+            if target_url.lower().endswith(('.xlsx', '.xlsm')) or 'excel' in response.headers.get('content-type', '').lower() or 'spreadsheet' in response.headers.get('content-type', '').lower():
+                is_excel = True
+
+            if is_excel:
                 try:
                     wb = openpyxl.load_workbook(io.BytesIO(response.content), data_only=True)
                     for sheet_name in wb.sheetnames:
@@ -84,16 +89,20 @@ class handler(BaseHTTPRequestHandler):
                             for cell in row:
                                 if cell is not None:
                                     page_text += str(cell) + " "
-                except Exception as excel_err:
-                    self._send_response(400, {"error": f"Failed to parse Excel file: {str(excel_err)}"})
-                    return
+                except Exception:
+                    # Fallback: if openpyxl fails, treat content as text/HTML
+                    soup = BeautifulSoup(response.text, 'html.parser')
+                    for script_or_style in soup(["script", "style"]):
+                        script_or_style.decompose()
+                    page_text = soup.get_text()
             else:
-                # Standard HTML parsing
+                # Standard HTML / text parsing
                 soup = BeautifulSoup(response.text, 'html.parser')
                 for script_or_style in soup(["script", "style"]):
                     script_or_style.decompose()
                 page_text = soup.get_text()
 
+            # Regex extraction for email patterns
             pattern = r'[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+'
             raw_matches = re.findall(pattern, page_text)
 
@@ -105,6 +114,7 @@ class handler(BaseHTTPRequestHandler):
                     seen.add(cleaned)
                     unique_matches.append(cleaned)
 
+            # Save results to Neon PostgreSQL database
             db_url = os.environ.get('POSTGRES_URL')
             if db_url and unique_matches:
                 try:
@@ -129,13 +139,15 @@ class handler(BaseHTTPRequestHandler):
                 except Exception as db_err:
                     print(f"Database sync error: {db_err}")
 
+            # Send Telegram alert with explicit debugging logs
             if bot_token and chat_id and unique_matches:
                 message = f"Extraction Report for {target_url} ({len(unique_matches)} found):\n" + "\n".join(unique_matches)
                 telegram_url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
                 try:
-                    requests.post(telegram_url, json={"chat_id": chat_id, "text": message}, timeout=5)
-                except Exception:
-                    pass
+                    tg_response = requests.post(telegram_url, json={"chat_id": chat_id, "text": message}, timeout=5)
+                    print(f"Telegram API Status: {tg_response.status_code}, Response: {tg_response.text}")
+                except Exception as tg_err:
+                    print(f"Telegram failed explicitly: {tg_err}")
 
             self._send_response(200, {
                 "status": "success",
