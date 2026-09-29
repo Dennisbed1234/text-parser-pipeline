@@ -2,10 +2,11 @@ from http.server import BaseHTTPRequestHandler
 import json
 import os
 import re
+import io
 import requests
 from bs4 import BeautifulSoup
+import openpyxl
 import psycopg2
-from urllib.parse import urlparse, parse_qs
 
 class handler(BaseHTTPRequestHandler):
     def do_GET(self):
@@ -18,7 +19,6 @@ class handler(BaseHTTPRequestHandler):
             conn = psycopg2.connect(db_url)
             cursor = conn.cursor()
             
-            # Fetch recent pipeline runs with their matched items
             cursor.execute("""
                 SELECT c.id, c.target_url, c.created_at, array_agg(r.matched_item) as matches
                 FROM pipeline_configs c
@@ -60,28 +60,39 @@ class handler(BaseHTTPRequestHandler):
                 self._send_response(400, {"error": "Missing target URL"})
                 return
 
-            # Upgraded browser headers to bypass blocks & 403 errors
             headers = {
                 "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
                 "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
                 "Accept-Language": "en-US,en;q=0.9",
-                "Accept-Encoding": "gzip, deflate, br",
-                "Referer": "https://www.google.com/",
-                "DNT": "1",
-                "Connection": "keep-alive",
-                "Upgrade-Insecure-Requests": "1"
+                "Referer": "https://www.google.com/"
             }
 
-            response = requests.get(target_url, headers=headers, timeout=12)
+            response = requests.get(target_url, headers=headers, timeout=15)
             if response.status_code != 200:
                 self._send_response(400, {"error": f"Failed to fetch target URL, status code: {response.status_code}"})
                 return
 
-            soup = BeautifulSoup(response.text, 'html.parser')
-            for script_or_style in soup(["script", "style"]):
-                script_or_style.decompose()
-
-            page_text = soup.get_text()
+            page_text = ""
+            
+            # Check if the target is an Excel file (.xlsx) or binary excel stream
+            if target_url.lower().endswith('.xlsx') or 'excel' in response.headers.get('content-type', '').lower() or 'spreadsheet' in response.headers.get('content-type', '').lower():
+                try:
+                    wb = openpyxl.load_workbook(io.BytesIO(response.content), data_only=True)
+                    for sheet_name in wb.sheetnames:
+                        sheet = wb[sheet_name]
+                        for row in sheet.values:
+                            for cell in row:
+                                if cell is not None:
+                                    page_text += str(cell) + " "
+                except Exception as excel_err:
+                    self._send_response(400, {"error": f"Failed to parse Excel file: {str(excel_err)}"})
+                    return
+            else:
+                # Standard HTML parsing
+                soup = BeautifulSoup(response.text, 'html.parser')
+                for script_or_style in soup(["script", "style"]):
+                    script_or_style.decompose()
+                page_text = soup.get_text()
 
             pattern = r'[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+'
             raw_matches = re.findall(pattern, page_text)
@@ -119,7 +130,7 @@ class handler(BaseHTTPRequestHandler):
                     print(f"Database sync error: {db_err}")
 
             if bot_token and chat_id and unique_matches:
-                message = f"Extraction Report for {target_url}:\n" + "\n".join(unique_matches)
+                message = f"Extraction Report for {target_url} ({len(unique_matches)} found):\n" + "\n".join(unique_matches)
                 telegram_url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
                 try:
                     requests.post(telegram_url, json={"chat_id": chat_id, "text": message}, timeout=5)
