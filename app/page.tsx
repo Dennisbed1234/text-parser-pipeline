@@ -107,12 +107,12 @@ export default function Dashboard() {
         </div>
       )}
 
-      {result && (
-        <div style={{ marginTop: '20px', padding: '15px', background: '#e8f5e9', borderRadius: '4px' }}>
-          <h3>Latest Run Results ({result.count} found)</h3>
-          <ul style={{ maxHeight: '150px', overflowY: 'auto', paddingLeft: '20px' }}>
+            {result && (
+        <div style={{ marginTop: '20px', padding: '15px', background: '#e8f5e9', border: '1px solid #c8e6c9', borderRadius: '4px', color: '#1b5e20' }}>
+          <h3 style={{ marginTop: 0, color: '#1b5e20' }}>Latest Run Results ({result.count} found)</h3>
+          <ul style={{ maxHeight: '150px', overflowY: 'auto', paddingLeft: '20px', color: '#2e7d32' }}>
             {result.matches.map((item: string, idx: number) => (
-              <li key={idx} style={{ fontFamily: 'monospace' }}>{item}</li>
+              <li key={idx} style={{ fontFamily: 'monospace', color: '#0d3b10' }}>{item}</li>
             ))}
           </ul>
         </div>
