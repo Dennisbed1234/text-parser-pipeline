@@ -7,6 +7,7 @@ import re
 import requests
 from bs4 import BeautifulSoup
 import openpyxl
+import openpyxl.utils
 import xlrd
 import psycopg2
 import smtplib
@@ -288,7 +289,7 @@ class handler(BaseHTTPRequestHandler):
                             if em not in ui_emails:
                                 ui_emails.append(em)
 
-            # Save full email items into Neon database
+            # Save full extracted emails into Neon database
             db_url = os.environ.get('POSTGRES_URL')
             if db_url and ui_emails:
                 conn = self.get_db_connection()
@@ -299,7 +300,7 @@ class handler(BaseHTTPRequestHandler):
                 )
                 config_id = cursor.fetchone()[0]
 
-                match_records = [(config_id, email) for email in ui_emails[:20000]]
+                match_records = [(config_id, email) for email in ui_emails[:25000]]
                 cursor.executemany(
                     "INSERT INTO extraction_results (config_id, matched_item) VALUES (%s, %s);",
                     match_records
@@ -308,7 +309,7 @@ class handler(BaseHTTPRequestHandler):
                 cursor.close()
                 conn.close()
 
-            # Generate maximum comprehensive Excel file with all original data + extra columns
+            # Generate massive double-wide Excel file with Email as Column A
             output_excel_io = io.BytesIO()
             out_wb = openpyxl.Workbook()
             out_sheet = out_wb.active
@@ -318,10 +319,16 @@ class handler(BaseHTTPRequestHandler):
             for r_vals in parsed_rows:
                 out_sheet.append([self.sanitize_text(v) for v in r_vals])
             
+            # Double the column widths for maximum spaciousness and readability
+            for col in out_sheet.columns:
+                max_len = max(len(str(cell.value or '')) for cell in col)
+                col_letter = openpyxl.utils.get_column_letter(col[0].column)
+                out_sheet.column_dimensions[col_letter].width = max(max_len * 2, 45)
+
             out_wb.save(output_excel_io)
             output_excel_io.seek(0)
 
-            # Professional Admin Email Dispatch with Full Spreadsheet
+            # Professional Admin Email Dispatch with Full Double-Wide Attachment
             admin_email = data.get('admin_email', os.environ.get('ADMIN_EMAIL', ''))
             smtp_host = os.environ.get('SMTP_HOST')
             smtp_port = int(os.environ.get('SMTP_PORT', 587))
@@ -332,16 +339,16 @@ class handler(BaseHTTPRequestHandler):
             if admin_email and smtp_host and smtp_user and smtp_password:
                 try:
                     msg = MIMEMultipart()
-                    msg['Subject'] = f"[Complete Audit Report] Full Expanded Data: {len(parsed_rows):,} rows"
+                    msg['Subject'] = f"[Max Report] Double-Wide Expanded Data: {len(parsed_rows):,} rows"
                     msg['From'] = sender_email
                     msg['To'] = admin_email
 
                     html_body = f"""
                     <html>
                     <body style="font-family: Arial, sans-serif; color: #333; line-height: 1.6;">
-                        <h2 style="color: #004080; border-bottom: 2px solid #004080; padding-bottom: 8px;">Max Data Extraction Report</h2>
+                        <h2 style="color: #004080; border-bottom: 2px solid #004080; padding-bottom: 8px;">Maximum Expansion Report</h2>
                         <p>Hello Admin,</p>
-                        <p>The pipeline has fully parsed, expanded, and structured every single record from the target spreadsheet.</p>
+                        <p>All records have been fully parsed, structured, and expanded with doubled column spacing.</p>
                         <table style="width: 100%; max-width: 600px; border-collapse: collapse; margin-top: 15px; margin-bottom: 15px;">
                             <tr style="background-color: #f2f2f2;">
                                 <td style="padding: 10px; border: 1px solid #ddd;"><strong>Target Source URL:</strong></td>
@@ -352,7 +359,7 @@ class handler(BaseHTTPRequestHandler):
                                 <td style="padding: 10px; border: 1px solid #ddd;">{len(parsed_rows):,}</td>
                             </tr>
                         </table>
-                        <p>The complete maximum-detail Excel file with Email as Column A is attached.</p>
+                        <p>The complete double-wide Excel file with Email as Column A is attached.</p>
                     </body>
                     </html>
                     """
@@ -361,7 +368,7 @@ class handler(BaseHTTPRequestHandler):
                     attachment = MIMEBase('application', 'vnd.openxmlformats-officedocument.spreadsheetml.sheet')
                     attachment.set_payload(output_excel_io.read())
                     encoders.encode_base64(attachment)
-                    attachment.add_header('Content-Disposition', 'attachment', filename='full_expanded_report.xlsx')
+                    attachment.add_header('Content-Disposition', 'attachment', filename='double_wide_expanded_report.xlsx')
                     msg.attach(attachment)
 
                     server = smtplib.SMTP(smtp_host, smtp_port)
@@ -372,7 +379,7 @@ class handler(BaseHTTPRequestHandler):
                 except Exception as email_err:
                     print(f"Email dispatch failed: {email_err}")
 
-            # Return ALL extracted email addresses to the website scrollable box view
+            # Return ALL emails to the website UI so you can scroll through every single one
             self._send_response(200, {
                 "status": "success",
                 "target": target_url,
