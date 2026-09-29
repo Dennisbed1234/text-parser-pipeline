@@ -1,0 +1,5 @@
+{
+  "rewrites": [
+    { "source": "/api/parse", "destination": "/api/parse.py" }
+  ]
+}
