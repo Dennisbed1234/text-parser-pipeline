@@ -1,68 +1,66 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import React, { useState, useEffect } from 'react';
 
-export default function Dashboard() {
+interface HistoryItem {
+  id: number;
+  target_url: string;
+  created_at: string;
+  matches: string[];
+}
+
+export default function AdminDashboard() {
   const [url, setUrl] = useState('');
   const [botToken, setBotToken] = useState('');
   const [chatId, setChatId] = useState('');
+  const [adminEmail, setAdminEmail] = useState('');
+  
   const [loading, setLoading] = useState(false);
-  const [result, setResult] = useState<any>(null);
-  const [history, setHistory] = useState<any[]>([]);
-  const [error, setError] = useState('');
+  const [result, setResult] = useState<{ target: string; matches: string[]; count: number } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [history, setHistory] = useState<HistoryItem[]>([]);
 
-  // 1. Load saved credentials from browser storage on initial page load
+  // Fetch audit trail history on load
   useEffect(() => {
-    const savedToken = localStorage.getItem('saved_bot_token');
-    const savedChatId = localStorage.getItem('saved_chat_id');
-    if (savedToken) setBotToken(savedToken);
-    if (savedChatId) setChatId(savedChatId);
     fetchHistory();
   }, []);
 
-  // Handlers that update state and save to localStorage simultaneously
-  const handleTokenChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const val = e.target.value;
-    setBotToken(val);
-    localStorage.setItem('saved_bot_token', val);
-  };
-
-  const handleChatIdChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const val = e.target.value;
-    setChatId(val);
-    localStorage.setItem('saved_chat_id', val);
-  };
-
-  // Fetch past execution history from Neon on load
   const fetchHistory = async () => {
     try {
       const res = await fetch('/api/parse');
       const data = await res.json();
-      if (res.ok && data.history) {
+      if (data.status === 'success') {
         setHistory(data.history);
       }
     } catch (err) {
-      console.error('Failed to load history', err);
+      console.error('Failed to fetch history', err);
     }
   };
 
-  const handleRunPipeline = async (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
-    setError('');
+    setError(null);
     setResult(null);
 
     try {
       const res = await fetch('/api/parse', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url, bot_token: botToken, chat_id: chatId }),
+        body: JSON.stringify({ url, bot_token: botToken, chat_id: chatId, admin_email: adminEmail }),
       });
 
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to process request');
-      setResult(data);
-      fetchHistory(); // Refresh history table automatically
+      if (!res.ok) {
+        throw new Error(data.error || 'Extraction failed');
+      }
+
+      setResult({
+        target: data.target,
+        matches: data.matches,
+        count: data.count,
+      });
+      fetchHistory(); // Refresh history trail
     } catch (err: any) {
       setError(err.message);
     } finally {
@@ -71,94 +69,118 @@ export default function Dashboard() {
   };
 
   return (
-    <main style={{ maxWidth: '800px', margin: '40px auto', fontFamily: 'sans-serif', padding: '20px' }}>
-      <h1>Parser & Admin Dashboard</h1>
-      <p style={{ color: '#666' }}>Manage extraction targets, trigger alerts, and audit historical results.</p>
+    <div style={styles.body}>
+      <div style={styles.container}>
+        <h1 style={styles.headerTitle}>Parser & Admin Dashboard</h1>
+        <p style={styles.subtitle}>Manage extraction targets, trigger alerts, and audit historical results.</p>
 
-      <form onSubmit={handleRunPipeline} style={{ display: 'flex', flexDirection: 'column', gap: '15px', marginTop: '20px' }}>
-        <div>
-          <label style={{ display: 'block', fontWeight: 'bold', marginBottom: '5px' }}>Target URL:</label>
-          <input
-            type="url"
-            value={url}
-            onChange={(e) => setUrl(e.target.value)}
-            placeholder="https://example.com"
-            required
-            style={{ width: '100%', padding: '10px', borderRadius: '4px', border: '1px solid #ccc' }}
-          />
+        {/* PARSER CONFIGURATION CARD */}
+        <div style={styles.card}>
+          <form onSubmit={handleSubmit}>
+            <label style={styles.label}>
+              TARGET URL:
+              <input
+                type="text"
+                value={url}
+                onChange={(e) => setUrl(e.target.value)}
+                placeholder="https://example.com/file.xlsx"
+                required
+                style={styles.input}
+              />
+            </label>
+
+            <label style={styles.label}>
+              TELEGRAM BOT TOKEN (ADMIN SYNC):
+              <input
+                type="text"
+                value={botToken}
+                onChange={(e) => setBotToken(e.target.value)}
+                placeholder="Optional if set in environment"
+                style={styles.input}
+              />
+            </label>
+
+            <label style={styles.label}>
+              TELEGRAM CHAT ID:
+              <input
+                type="text"
+                value={chatId}
+                onChange={(e) => setChatId(e.target.value)}
+                placeholder="Optional if set in environment"
+                style={styles.input}
+              />
+            </label>
+
+            <label style={styles.label}>
+              ADMIN EMAIL (OPTIONAL REPORT RECIPIENT):
+              <input
+                type="email"
+                value={adminEmail}
+                onChange={(e) => setAdminEmail(e.target.value)}
+                placeholder="admin@example.com"
+                style={styles.input}
+              />
+            </label>
+
+            <button type="submit" style={styles.button} disabled={loading}>
+              {loading ? 'Running Extraction & Sync...' : 'Run Extraction & Sync'}
+            </button>
+          </form>
+
+          {error && <p style={styles.errorText}>{error}</p>}
         </div>
 
-        <div>
-          <label style={{ display: 'block', fontWeight: 'bold', marginBottom: '5px' }}>Telegram Bot Token (Admin Sync):</label>
-          <input
-            type="text"
-            value={botToken}
-            onChange={handleTokenChange}
-            placeholder="123456789:ABCdefGhIJKlmNoPQRsTUVwxyZ"
-            style={{ width: '100%', padding: '10px', borderRadius: '4px', border: '1px solid #ccc' }}
-          />
-        </div>
-
-        <div>
-          <label style={{ display: 'block', fontWeight: 'bold', marginBottom: '5px' }}>Telegram Chat ID:</label>
-          <input
-            type="text"
-            value={chatId}
-            onChange={handleChatIdChange}
-            placeholder="-100123456789"
-            style={{ width: '100%', padding: '10px', borderRadius: '4px', border: '1px solid #ccc' }}
-          />
-        </div>
-
-        <button
-          type="submit"
-          disabled={loading}
-          style={{ padding: '12px', background: '#0070f3', color: '#fff', border: 'none', borderRadius: '4px', fontWeight: 'bold', cursor: 'pointer' }}
-        >
-          {loading ? 'Processing Pipeline...' : 'Run Extraction & Sync'}
-        </button>
-      </form>
-
-      {error && (
-        <div style={{ marginTop: '20px', padding: '15px', background: '#ffebee', color: '#c62828', borderRadius: '4px' }}>
-          <strong>Error:</strong> {error}
-        </div>
-      )}
-
-      {result && (
-        <div style={{ marginTop: '20px', padding: '15px', background: '#e8f5e9', border: '1px solid #c8e6c9', borderRadius: '4px', color: '#1b5e20' }}>
-          <h3 style={{ marginTop: 0, color: '#1b5e20' }}>Latest Run Results ({result.count} found)</h3>
-          <ul style={{ maxHeight: '150px', overflowY: 'auto', paddingLeft: '20px', color: '#2e7d32' }}>
-            {result.matches.map((item: string, idx: number) => (
-              <li key={idx} style={{ fontFamily: 'monospace', color: '#0d3b10' }}>{item}</li>
-            ))}
-          </ul>
-        </div>
-      )}
-
-      <hr style={{ margin: '40px 0', border: '0', borderTop: '1px solid #ddd' }} />
-
-      <h2>Execution Audit Trail (Neon Database)</h2>
-      {history.length === 0 ? (
-        <p style={{ color: '#777' }}>No historical runs recorded yet.</p>
-      ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '15px', marginTop: '15px' }}>
-          {history.map((run) => (
-            <div key={run.id} style={{ border: '1px solid #ddd', padding: '15px', borderRadius: '6px', background: '#fafafa' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '8px' }}>
-                <strong style={{ color: '#0070f3' }}>{run.target_url}</strong>
-                <span style={{ fontSize: '0.85rem', color: '#666' }}>{run.created_at}</span>
-              </div>
-              <div style={{ fontSize: '0.9rem', color: '#444' }}>
-                <strong>Matches ({run.matches.length}):</strong>
-                <div style={{ fontFamily: 'monospace', background: '#fff', padding: '8px', borderRadius: '4px', marginTop: '5px', maxHeight: '100px', overflowY: 'auto', border: '1px solid #eee' }}>
-                  {run.matches.join(', ')}
-                </div>
-              </div>
+        {/* LATEST RUN RESULTS */}
+        {result && (
+          <div style={styles.resultCard}>
+            <h3>Latest Run Results ({result.count} found)</h3>
+            <div style={styles.resultsList}>
+              {result.matches.slice(0, 100).map((item, index) => (
+                <div key={index} style={styles.resultItem}>• {item}</div>
+              ))}
+              {result.matches.length > 100 && (
+                <p style={styles.hint}>...and {result.matches.length - 100} more items saved to database & sent via email/telegram.</p>
+              )}
             </div>
-          ))}
+          </div>
+        )}
+
+        <hr style={styles.hr} />
+
+        {/* EXECUTION AUDIT TRAIL */}
+        <div style={styles.card}>
+          <h3>Execution Audit Trail (Neon Database)</h3>
+          {history.length === 0 ? (
+            <p style={styles.hint}>No prior executions recorded yet.</p>
+          ) : (
+            history.map((h) => (
+              <div key={h.id} style={styles.historyRow}>
+                <strong>URL:</strong> <span style={{wordBreak: 'break-all'}}>{h.target_url}</span><br />
+                <small style={{color: '#666'}}>Executed at: {h.created_at}</small><br />
+                <small style={{color: '#0066cc'}}>Total Extracted Items: {h.matches.length}</small>
+              </div>
+            ))
+          )}
         </div>
-      )}
-    </main>
+      </div>
+    </div>
   );
 }
+
+const styles: Record<string, React.CSSProperties> = {
+  body: { fontFamily: 'system-ui, sans-serif', backgroundColor: '#0f172a', color: '#f8fafc', minHeight: '100vh', padding: '40px 20px', display: 'flex', justifyContent: 'center' },
+  container: { width: '100%', maxWidth: '700px' },
+  headerTitle: { marginBottom: '4px', fontSize: '24px' },
+  subtitle: { color: '#94a3b8', fontSize: '0.95em', marginBottom: '24px' },
+  card: { background: '#1e293b', padding: '24px', borderRadius: '12px', boxShadow: '0 4px 6px rgba(0,0,0,0.3)', marginBottom: '20px' },
+  resultCard: { background: '#064e3b', border: '1px solid #059669', padding: '24px', borderRadius: '12px', marginBottom: '20px' },
+  resultsList: { maxHeight: '250px', overflowY: 'auto', marginTop: '12px', background: '#022c22', padding: '12px', borderRadius: '8px', fontSize: '0.9em', fontFamily: 'monospace' },
+  resultItem: { padding: '2px 0', borderBottom: '1px solid rgba(255,255,255,0.05)' },
+  label: { display: 'block', marginBottom: '16px', fontSize: '0.85em', fontWeight: 'bold', letterSpacing: '0.05em', color: '#cbd5e1' },
+  input: { padding: '10px 12px', marginTop: '6px', width: '100%', boxSizing: 'border-box', borderRadius: '6px', border: '1px solid #475569', backgroundColor: '#0f172a', color: '#fff' },
+  button: { width: '100%', padding: '12px', cursor: 'pointer', marginTop: '8px', backgroundColor: '#2563eb', color: '#fff', border: 'none', borderRadius: '6px', fontWeight: 'bold', fontSize: '1em' },
+  errorText: { color: '#f87171', fontWeight: 'bold', marginTop: '12px' },
+  hint: { color: '#94a3b8', fontSize: '0.85em', marginTop: '8px' },
+  historyRow: { padding: '12px 0', borderBottom: '1px solid #334155' },
+  hr: { margin: '24px 0', border: '0', borderTop: '1px solid #334155' }
+};
