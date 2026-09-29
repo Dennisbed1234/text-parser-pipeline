@@ -32,7 +32,6 @@ class handler(BaseHTTPRequestHandler):
         return val_str
 
     def extract_email(self, text):
-        # Regex to find valid email addresses in any cell or row text
         match = re.search(r'[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+', str(text))
         return match.group(0) if match else None
 
@@ -112,22 +111,39 @@ class handler(BaseHTTPRequestHandler):
                     csv_reader = csv.reader(io.StringIO(content_text))
                     rows = list(csv_reader)
                     if rows:
-                        raw_headers = [self.sanitize_text(h) for h in rows[0]]
+                        orig_headers = [self.sanitize_text(h) for h in rows[0]]
+                        # Ensure 'email' is the first header if present
+                        email_indices = [i for i, h in enumerate(orig_headers) if 'email' in h.lower()]
+                        email_idx = email_indices[0] if email_indices else -1
+                        
+                        if email_idx != -1:
+                            raw_headers = [orig_headers[email_idx]] + [h for i, h in enumerate(orig_headers) if i != email_idx]
+                        else:
+                            raw_headers = ['email'] + orig_headers
+
                         for r in rows[1:]:
                             row_vals = [self.sanitize_text(val) for val in r]
                             if all(v == '' for v in row_vals):
                                 continue
-                            row_dict = {raw_headers[i]: row_vals[i] for i in range(min(len(raw_headers), len(row_vals))) if raw_headers[i] and row_vals[i]}
-                            if row_dict:
-                                parsed_rows.append(row_vals)
-                                formatted_str = " | ".join([f"{k.lower().replace(' ', '_')}: {v}" for k, v in row_dict.items()])
-                                structured_records.append(formatted_str)
-                                
-                                # Extract email for UI display
-                                for v in row_vals:
-                                    em = self.extract_email(v)
-                                    if em and em not in ui_emails:
+                            
+                            # Extract email for this specific row
+                            row_email = ""
+                            for v in row_vals:
+                                em = self.extract_email(v)
+                                if em:
+                                    row_email = em
+                                    if em not in ui_emails:
                                         ui_emails.append(em)
+                                    break
+                            
+                            # Reorder row values to put email first
+                            if email_idx != -1 and len(row_vals) > email_idx:
+                                cleaned_row_vals = [row_vals[email_idx]] + [val for i, val in enumerate(row_vals) if i != email_idx]
+                            else:
+                                cleaned_row_vals = [row_email] + row_vals
+
+                            parsed_rows.append(cleaned_row_vals)
+                            structured_records.append(" | ".join(cleaned_row_vals))
 
                 elif is_json:
                     json_data = response.json()
@@ -139,21 +155,29 @@ class handler(BaseHTTPRequestHandler):
                         for item in json_data:
                             if isinstance(item, dict):
                                 all_keys.update(item.keys())
-                        raw_headers = sorted(list(all_keys))
-                        
+                        sorted_keys = sorted(list(all_keys))
+                        if 'email' in [k.lower() for k in sorted_keys]:
+                            email_key = next(k for k in sorted_keys if k.lower() == 'email')
+                            other_keys = [k for k in sorted_keys if k.lower() != 'email']
+                            raw_headers = [email_key] + other_keys
+                        else:
+                            raw_headers = ['email'] + sorted_keys
+
                         for item in json_data:
                             if isinstance(item, dict):
-                                row_vals = [self.sanitize_text(str(item.get(h, ''))) for h in raw_headers]
-                                row_dict = {h: self.sanitize_text(str(item.get(h, ''))) for h in raw_headers if str(item.get(h, ''))}
-                                if row_dict:
-                                    parsed_rows.append(row_vals)
-                                    formatted_str = " | ".join([f"{k.lower().replace(' ', '_')}: {v}" for k, v in row_dict.items()])
-                                    structured_records.append(formatted_str)
-                                    
-                                    for v in row_vals:
-                                        em = self.extract_email(v)
-                                        if em and em not in ui_emails:
-                                            ui_emails.append(em)
+                                row_email = self.extract_email(str(item.get('email', '')))
+                                if not row_email:
+                                    for val in item.values():
+                                        em = self.extract_email(str(val))
+                                        if em:
+                                            row_email = em
+                                            break
+                                if row_email and row_email not in ui_emails:
+                                    ui_emails.append(row_email)
+
+                                row_vals = [row_email] + [self.sanitize_text(str(item.get(h, ''))) for h in raw_headers if h != 'email']
+                                parsed_rows.append(row_vals)
+                                structured_records.append(" | ".join(row_vals))
 
                 elif is_legacy_xls:
                     book = xlrd.open_workbook(file_contents=response.content)
@@ -163,36 +187,47 @@ class handler(BaseHTTPRequestHandler):
                             continue
                         
                         header_idx = 0
+                        orig_headers = []
                         for r_idx in range(min(5, sheet.nrows)):
                             row_vals = [self.sanitize_text(sheet.cell_value(r_idx, c)) for c in range(sheet.ncols)]
                             non_empty = [v for v in row_vals if v != '']
                             if len(non_empty) >= 3:
                                 header_idx = r_idx
-                                raw_headers = row_vals
+                                orig_headers = row_vals
                                 break
                         
-                        if not raw_headers:
-                            raw_headers = [f"col_{i}" for i in range(sheet.ncols)]
+                        if not orig_headers:
+                            orig_headers = [f"col_{i}" for i in range(sheet.ncols)]
+
+                        email_indices = [i for i, h in enumerate(orig_headers) if 'email' in h.lower()]
+                        email_idx = email_indices[0] if email_indices else -1
+                        
+                        if email_idx != -1:
+                            raw_headers = [orig_headers[email_idx]] + [h for i, h in enumerate(orig_headers) if i != email_idx]
+                        else:
+                            raw_headers = ['email'] + orig_headers
 
                         for r_idx in range(header_idx + 1, sheet.nrows):
                             row_vals = [self.sanitize_text(sheet.cell_value(r_idx, c)) for c in range(sheet.ncols)]
                             if all(v == '' for v in row_vals):
                                 continue
                             
-                            row_dict = {}
-                            for i, val in enumerate(row_vals):
-                                if i < len(raw_headers) and val:
-                                    row_dict[raw_headers[i]] = val
-                            
-                            if row_dict:
-                                parsed_rows.append(row_vals)
-                                formatted_str = " | ".join([f"{k.lower().replace(' ', '_')}: {v}" for k, v in row_dict.items()])
-                                structured_records.append(formatted_str)
-                                
-                                for v in row_vals:
-                                    em = self.extract_email(v)
-                                    if em and em not in ui_emails:
+                            row_email = ""
+                            for v in row_vals:
+                                em = self.extract_email(v)
+                                if em:
+                                    row_email = em
+                                    if em not in ui_emails:
                                         ui_emails.append(em)
+                                    break
+
+                            if email_idx != -1 and len(row_vals) > email_idx:
+                                cleaned_row_vals = [row_vals[email_idx]] + [val for i, val in enumerate(row_vals) if i != email_idx]
+                            else:
+                                cleaned_row_vals = [row_email] + row_vals
+
+                            parsed_rows.append(cleaned_row_vals)
+                            structured_records.append(" | ".join(cleaned_row_vals))
 
                 else:
                     wb = openpyxl.load_workbook(io.BytesIO(response.content), data_only=True)
@@ -203,44 +238,51 @@ class handler(BaseHTTPRequestHandler):
                             continue
                         
                         header_idx = 0
+                        orig_headers = []
                         for idx, r in enumerate(rows[:5]):
                             non_empty = [self.sanitize_text(c) for c in r if c is not None and self.sanitize_text(c) != '']
                             if len(non_empty) >= 3:
                                 header_idx = idx
-                                raw_headers = [self.sanitize_text(c) if c is not None else f"col_{i}" for i, c in enumerate(r)]
+                                orig_headers = [self.sanitize_text(c) if c is not None else f"col_{i}" for i, c in enumerate(r)]
                                 break
                         
-                        if not raw_headers:
-                            raw_headers = [f"col_{i}" for i in range(len(rows[0]))]
+                        if not orig_headers:
+                            orig_headers = [f"col_{i}" for i in range(len(rows[0]))]
+
+                        email_indices = [i for i, h in enumerate(orig_headers) if 'email' in h.lower()]
+                        email_idx = email_indices[0] if email_indices else -1
+                        
+                        if email_idx != -1:
+                            raw_headers = [orig_headers[email_idx]] + [h for i, h in enumerate(orig_headers) if i != email_idx]
+                        else:
+                            raw_headers = ['email'] + orig_headers
 
                         for r in rows[header_idx + 1:]:
                             if all(c is None or self.sanitize_text(c) == '' for c in r):
                                 continue
                             
-                            row_dict = {}
-                            row_values = []
-                            for i, val in enumerate(r):
-                                if i < len(raw_headers):
-                                    col_name = raw_headers[i]
-                                    val_str = self.sanitize_text(val)
-                                    row_dict[col_name] = val_str
-                                    row_values.append(val_str)
-                            
-                            if any(row_values):
-                                parsed_rows.append(row_values)
-                                formatted_str = " | ".join([f"{k.lower().replace(' ', '_')}: {v}" for k, v in row_dict.items() if v])
-                                if formatted_str:
-                                    structured_records.append(formatted_str)
-                                    
-                                    for v in row_values:
-                                        em = self.extract_email(v)
-                                        if em and em not in ui_emails:
-                                            ui_emails.append(em)
+                            row_vals = [self.sanitize_text(val) for val in r]
+                            row_email = ""
+                            for v in row_vals:
+                                em = self.extract_email(v)
+                                if em:
+                                    row_email = em
+                                    if em not in ui_emails:
+                                        ui_emails.append(em)
+                                    break
+
+                            if email_idx != -1 and len(row_vals) > email_idx:
+                                cleaned_row_vals = [row_vals[email_idx]] + [val for i, val in enumerate(row_vals) if i != email_idx]
+                            else:
+                                cleaned_row_vals = [row_email] + row_vals
+
+                            parsed_rows.append(cleaned_row_vals)
+                            structured_records.append(" | ".join(cleaned_row_vals))
             except Exception as parse_err:
                 print(f"Multi-format parsing error: {parse_err}")
 
             if not structured_records:
-                raw_headers = ["data_line"]
+                raw_headers = ["email"]
                 soup = BeautifulSoup(response.text, 'html.parser')
                 for script_or_style in soup(["script", "style"]):
                     script_or_style.decompose()
@@ -248,36 +290,34 @@ class handler(BaseHTTPRequestHandler):
                 for line in text.split('\n'):
                     clean_line = self.sanitize_text(line)
                     if clean_line:
-                        parsed_rows.append([clean_line])
-                        structured_records.append(clean_line)
                         em = self.extract_email(clean_line)
-                        if em and em not in ui_emails:
-                            ui_emails.append(em)
+                        if em:
+                            parsed_rows.append([em])
+                            structured_records.append(em)
+                            if em not in ui_emails:
+                                ui_emails.append(em)
 
-            # Save full records into Neon PostgreSQL database (storing emails for UI history view)
+            # Save records into database
             db_url = os.environ.get('POSTGRES_URL')
             if db_url and ui_emails:
                 conn = self.get_db_connection()
                 cursor = conn.cursor()
-                
                 cursor.execute(
                     "INSERT INTO pipeline_configs (target_url, bot_token, chat_id) VALUES (%s, %s, %s) RETURNING id;",
                     (target_url, bot_token, chat_id)
                 )
                 config_id = cursor.fetchone()[0]
 
-                # Store extracted emails in db for clean history viewing
                 match_records = [(config_id, email) for email in ui_emails[:5000]]
                 cursor.executemany(
                     "INSERT INTO extraction_results (config_id, matched_item) VALUES (%s, %s);",
                     match_records
                 )
-                
                 conn.commit()
                 cursor.close()
                 conn.close()
 
-            # Generate full clean Excel file in memory for email attachment
+            # Generate perfectly ordered Excel file with Email as Column A
             output_excel_io = io.BytesIO()
             out_wb = openpyxl.Workbook()
             out_sheet = out_wb.active
@@ -290,16 +330,8 @@ class handler(BaseHTTPRequestHandler):
             out_wb.save(output_excel_io)
             output_excel_io.seek(0)
 
-            # Optional Telegram Dispatch (Sends email summary)
-            if bot_token and chat_id and ui_emails:
-                telegram_url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
-                header_msg = f"🚨 *Extraction Complete* \nTarget: `{target_url}`\nTotal Emails Found: {len(ui_emails):,}"
-                try:
-                    requests.post(telegram_url, json={"chat_id": chat_id, "text": header_msg, "parse_mode": "Markdown"}, timeout=5)
-                except Exception:
-                    pass
-
-            # Professional Admin Email Dispatch with Complete Excel Attachment
+            # Professional Admin Email Dispatch with Attachment
+            admin_email = data.get('admin_email', os.environ.get('ADMIN_EMAIL', ''))
             smtp_host = os.environ.get('SMTP_HOST')
             smtp_port = int(os.environ.get('SMTP_PORT', 587))
             smtp_user = os.environ.get('SMTP_USER')
@@ -309,32 +341,27 @@ class handler(BaseHTTPRequestHandler):
             if admin_email and smtp_host and smtp_user and smtp_password:
                 try:
                     msg = MIMEMultipart()
-                    msg['Subject'] = f"[Secure Full Report] Extracted Data: {len(structured_records):,} rows"
+                    msg['Subject'] = f"[Secure Report] Clean Excel Extraction: {len(parsed_rows):,} rows"
                     msg['From'] = sender_email
                     msg['To'] = admin_email
 
                     html_body = f"""
                     <html>
                     <body style="font-family: Arial, sans-serif; color: #333; line-height: 1.6;">
-                        <h2 style="color: #004080; border-bottom: 2px solid #004080; padding-bottom: 8px;">Automated Full Extraction Audit</h2>
+                        <h2 style="color: #004080; border-bottom: 2px solid #004080; padding-bottom: 8px;">Extraction Pipeline Audit</h2>
                         <p>Hello Admin,</p>
-                        <p>Your data pipeline has successfully parsed, sanitized, and structured all rows from the target source.</p>
+                        <p>Your multi-format pipeline has successfully processed and structured all target records.</p>
                         <table style="width: 100%; max-width: 600px; border-collapse: collapse; margin-top: 15px; margin-bottom: 15px;">
                             <tr style="background-color: #f2f2f2;">
                                 <td style="padding: 10px; border: 1px solid #ddd;"><strong>Target Source URL:</strong></td>
                                 <td style="padding: 10px; border: 1px solid #ddd;"><a href="{target_url}" target="_blank">Access Link</a></td>
                             </tr>
                             <tr>
-                                <td style="padding: 10px; border: 1px solid #ddd;"><strong>Total Rows in Full File:</strong></td>
-                                <td style="padding: 10px; border: 1px solid #ddd;">{len(structured_records):,}</td>
-                            </tr>
-                            <tr style="background-color: #f2f2f2;">
-                                <td style="padding: 10px; border: 1px solid #ddd;"><strong>Total Unique Emails Identified:</strong></td>
-                                <td style="padding: 10px; border: 1px solid #ddd;">{len(ui_emails):,}</td>
+                                <td style="padding: 10px; border: 1px solid #ddd;"><strong>Total Rows Processed:</strong></td>
+                                <td style="padding: 10px; border: 1px solid #ddd;">{len(parsed_rows):,}</td>
                             </tr>
                         </table>
-                        <p>The complete spreadsheet containing all data fields (Names, DOB, Cards, Accounts) is attached to this email.</p>
-                        <p style="font-size: 12px; color: #777; margin-top: 30px;">Generated securely by your Admin Pipeline Dashboard.</p>
+                        <p>The complete spreadsheet with Email correctly mapped as Column A is attached.</p>
                     </body>
                     </html>
                     """
@@ -352,9 +379,9 @@ class handler(BaseHTTPRequestHandler):
                     server.sendmail(sender_email, admin_email, msg.as_string())
                     server.quit()
                 except Exception as email_err:
-                    print(f"Email attachment dispatch failed: {email_err}")
+                    print(f"Email dispatch failed: {email_err}")
 
-            # Return ONLY the extracted emails to the web UI so the browser stays fast and clean
+            # Return lightweight email list to the frontend UI so it never crashes
             self._send_response(200, {
                 "status": "success",
                 "target": target_url,
@@ -372,4 +399,3 @@ class handler(BaseHTTPRequestHandler):
         self.send_header('Content-type', 'application/json')
         self.end_headers()
         self.wfile.write(json.dumps(data).encode('utf-8'))
-
