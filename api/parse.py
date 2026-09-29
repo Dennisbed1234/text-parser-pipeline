@@ -2,6 +2,7 @@ from http.server import BaseHTTPRequestHandler
 import json
 import os
 import io
+import re
 import requests
 from bs4 import BeautifulSoup
 import openpyxl
@@ -16,6 +17,26 @@ class handler(BaseHTTPRequestHandler):
         if not db_url:
             raise Exception("Database URL not configured")
         return psycopg2.connect(db_url)
+
+    def is_clean_value(self, val):
+        if not val:
+            return False
+        val_str = str(val).strip()
+        
+        # Filter out Excel number format strings, formulas, and style masks
+        excel_noise = ['#,##0', '_(*', '_)', '"-"', '??_', '@_', '0.00', 'Sheet1', 'Sheet2', 'Sheet3', 'Normal_Sheet']
+        if any(noise in val_str for noise in excel_noise):
+            return False
+            
+        # Ignore strings that are only formatting symbols or punctuation
+        if not re.search(r'[a-zA-Z0-9]', val_str):
+            return False
+            
+        # Ignore very long formatting strings containing backslashes or style syntax
+        if '\\' in val_str and ('#' in val_str or '0' in val_str) and len(val_str) > 10:
+            return False
+            
+        return True
 
     def do_GET(self):
         try:
@@ -92,7 +113,7 @@ class handler(BaseHTTPRequestHandler):
                             for cell in row:
                                 if cell is not None:
                                     cleaned = str(cell).strip()
-                                    if cleaned and cleaned not in seen:
+                                    if self.is_clean_value(cleaned) and cleaned not in seen:
                                         seen.add(cleaned)
                                         extracted_items.append(cleaned)
                 except Exception:
@@ -102,7 +123,7 @@ class handler(BaseHTTPRequestHandler):
                     text = soup.get_text()
                     for word in text.split():
                         cleaned = word.strip()
-                        if cleaned and cleaned not in seen:
+                        if self.is_clean_value(cleaned) and cleaned not in seen:
                             seen.add(cleaned)
                             extracted_items.append(cleaned)
             else:
@@ -112,11 +133,11 @@ class handler(BaseHTTPRequestHandler):
                 text = soup.get_text()
                 for word in text.split():
                     cleaned = word.strip()
-                    if cleaned and cleaned not in seen:
+                    if self.is_clean_value(cleaned) and cleaned not in seen:
                         seen.add(cleaned)
                         extracted_items.append(cleaned)
 
-            # Save to Neon PostgreSQL database
+            # Save clean values to Neon PostgreSQL database
             db_url = os.environ.get('POSTGRES_URL')
             if db_url and extracted_items:
                 conn = self.get_db_connection()
@@ -141,7 +162,7 @@ class handler(BaseHTTPRequestHandler):
             # Optional Telegram Dispatch (Chunked)
             if bot_token and chat_id and extracted_items:
                 telegram_url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
-                header_msg = f"🚨 *Extraction Report for* `{target_url}`\nTotal Values Extracted: {len(extracted_items)}"
+                header_msg = f"🚨 *Clean Report for* `{target_url}`\nTotal Clean Items: {len(extracted_items)}"
                 try:
                     requests.post(telegram_url, json={"chat_id": chat_id, "text": header_msg, "parse_mode": "Markdown"}, timeout=5)
                 except Exception:
@@ -166,18 +187,18 @@ class handler(BaseHTTPRequestHandler):
             if admin_email and smtp_host and smtp_user and smtp_password and extracted_items:
                 try:
                     msg = MIMEMultipart()
-                    msg['Subject'] = f"Extraction Report: {target_url} ({len(extracted_items)} items)"
+                    msg['Subject'] = f"Clean Extraction Report: {target_url} ({len(extracted_items)} items)"
                     msg['From'] = sender_email
                     msg['To'] = admin_email
 
                     html_body = f"""
                     <html>
                     <body style="font-family: Arial, sans-serif; color: #333;">
-                        <h2 style="color: #0066cc;">Extraction Audit Report</h2>
+                        <h2 style="color: #0066cc;">Clean Extraction Audit Report</h2>
                         <p><strong>Target URL:</strong> {target_url}</p>
-                        <p><strong>Total Items Found:</strong> {len(extracted_items)}</p>
+                        <p><strong>Total Valid Items Found:</strong> {len(extracted_items)}</p>
                         <hr style="border: 0; border-top: 1px solid #ddd;" />
-                        <h3>Extracted Values:</h3>
+                        <h3>Cleaned Values:</h3>
                         <pre style="background: #f4f4f4; padding: 15px; border-radius: 5px; max-height: 400px; overflow: auto;">{'\n'.join(extracted_items)}</pre>
                     </body>
                     </html>
