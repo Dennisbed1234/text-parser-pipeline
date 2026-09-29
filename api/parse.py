@@ -5,8 +5,47 @@ import re
 import requests
 from bs4 import BeautifulSoup
 import psycopg2
+from urllib.parse import urlparse, parse_qs
 
 class handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        try:
+            db_url = os.environ.get('POSTGRES_URL')
+            if not db_url:
+                self._send_response(500, {"error": "Database URL not configured"})
+                return
+
+            conn = psycopg2.connect(db_url)
+            cursor = conn.cursor()
+            
+            # Fetch recent pipeline runs with their matched items
+            cursor.execute("""
+                SELECT c.id, c.target_url, c.created_at, array_agg(r.matched_item) as matches
+                FROM pipeline_configs c
+                LEFT JOIN extraction_results r ON c.id = r.config_id
+                GROUP BY c.id, c.target_url, c.created_at
+                ORDER BY c.created_at DESC
+                LIMIT 10;
+            """)
+            
+            rows = cursor.fetchall()
+            cursor.close()
+            conn.close()
+
+            history = []
+            for row in rows:
+                history.append({
+                    "id": row[0],
+                    "target_url": row[1],
+                    "created_at": str(row[2]),
+                    "matches": row[3] if row[3][0] is not None else []
+                })
+
+            self._send_response(200, {"status": "success", "history": history})
+
+        except Exception as e:
+            self._send_response(500, {"error": str(e)})
+
     def do_POST(self):
         try:
             content_length = int(self.headers.get('Content-Length', 0))
@@ -21,7 +60,6 @@ class handler(BaseHTTPRequestHandler):
                 self._send_response(400, {"error": "Missing target URL"})
                 return
 
-            # Robust fetching with browser headers
             headers = {
                 "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
             }
@@ -31,18 +69,15 @@ class handler(BaseHTTPRequestHandler):
                 self._send_response(400, {"error": f"Failed to fetch target URL, status code: {response.status_code}"})
                 return
 
-            # Parse and clean markup
             soup = BeautifulSoup(response.text, 'html.parser')
             for script_or_style in soup(["script", "style"]):
                 script_or_style.decompose()
 
             page_text = soup.get_text()
 
-            # Regex pattern matching target strings containing '@'
             pattern = r'[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+'
             raw_matches = re.findall(pattern, page_text)
 
-            # Deduplicate and clean matches
             unique_matches = []
             seen = set()
             for match in raw_matches:
@@ -51,21 +86,18 @@ class handler(BaseHTTPRequestHandler):
                     seen.add(cleaned)
                     unique_matches.append(cleaned)
 
-            # Database Persistence (Vercel Postgres / Neon / Supabase)
             db_url = os.environ.get('POSTGRES_URL')
             if db_url and unique_matches:
                 try:
                     conn = psycopg2.connect(db_url)
                     cursor = conn.cursor()
                     
-                    # Insert configuration run
                     cursor.execute(
                         "INSERT INTO pipeline_configs (target_url, bot_token, chat_id) VALUES (%s, %s, %s) RETURNING id;",
                         (target_url, bot_token, chat_id)
                     )
                     config_id = cursor.fetchone()[0]
 
-                    # Insert extracted match results
                     match_records = [(config_id, item) for item in unique_matches]
                     cursor.executemany(
                         "INSERT INTO extraction_results (config_id, matched_item) VALUES (%s, %s);",
@@ -76,10 +108,8 @@ class handler(BaseHTTPRequestHandler):
                     cursor.close()
                     conn.close()
                 except Exception as db_err:
-                    # Log DB error internally if needed, but do not fail the request response
                     print(f"Database sync error: {db_err}")
 
-            # Optional Telegram notification relay
             if bot_token and chat_id and unique_matches:
                 message = f"Extraction Report for {target_url}:\n" + "\n".join(unique_matches)
                 telegram_url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
