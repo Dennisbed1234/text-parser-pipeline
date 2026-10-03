@@ -1,8 +1,8 @@
 import './globals.css';
 
 export const metadata = {
-  title: 'Parser & Admin Dashboard',
-  description: 'Text parser pipeline and admin auditing dashboard',
+  title: 'Nexus Parser | Multi-format extraction',
+  description: 'Extract emails and structured data from PDF, HTML, JS, CSV, JSON, Excel, and webpages',
 };
 
 export default function RootLayout({
