@@ -35,7 +35,7 @@ function CopyButton({ text, label }: { text: string; label?: string }) {
   };
   return (
     <button type="button" onClick={onCopy} className="copy-btn" title="Copy">
-      {copied ? '\u2713' : label || 'Copy'}
+      {copied ? '✓' : label || 'Copy'}
     </button>
   );
 }
@@ -159,7 +159,7 @@ export default function AdminDashboard() {
 
       <header className="topbar">
         <div className="brand">
-          <span className="brand-mark">\u25C8</span>
+          <span className="brand-mark">◈</span>
           <div>
             <h1>NEXUS PARSER</h1>
             <p className="tagline">Multi-format intelligence extraction</p>
@@ -192,7 +192,7 @@ export default function AdminDashboard() {
                 type="url"
                 value={url}
                 onChange={(e) => setUrl(e.target.value)}
-                placeholder="https://\u2026  pdf \u00b7 html \u00b7 js \u00b7 xlsx \u00b7 csv \u00b7 web"
+                placeholder="https://… pdf · html · js · xlsx · csv · web"
                 required
               />
             </label>
@@ -209,59 +209,34 @@ export default function AdminDashboard() {
               <div className="advanced">
                 <label>
                   Telegram bot token
-                  <input
-                    type="text"
-                    value={botToken}
-                    onChange={(e) => setBotToken(e.target.value)}
-                    placeholder="Optional"
-                  />
+                  <input type="text" value={botToken} onChange={(e) => setBotToken(e.target.value)} placeholder="Optional" />
                 </label>
                 <label>
                   Telegram chat ID
-                  <input
-                    type="text"
-                    value={chatId}
-                    onChange={(e) => setChatId(e.target.value)}
-                    placeholder="Optional"
-                  />
+                  <input type="text" value={chatId} onChange={(e) => setChatId(e.target.value)} placeholder="Optional" />
                 </label>
                 <label>
                   Admin email report
-                  <input
-                    type="email"
-                    value={adminEmail}
-                    onChange={(e) => setAdminEmail(e.target.value)}
-                    placeholder="admin@example.com"
-                  />
+                  <input type="email" value={adminEmail} onChange={(e) => setAdminEmail(e.target.value)} placeholder="admin@example.com" />
                 </label>
               </div>
             )}
 
             <button type="submit" className="run-btn" disabled={loading}>
-              {loading ? (
-                <span className="pulse">Extracting signal\u2026</span>
-              ) : (
-                'Run extraction'
-              )}
+              {loading ? <span className="pulse">Extracting signal…</span> : 'Run extraction'}
             </button>
           </form>
           {error && <p className="error">{error}</p>}
 
           <div className="formats-hint">
-            <span>PDF</span>
-            <span>HTML</span>
-            <span>JS</span>
-            <span>CSV</span>
-            <span>JSON</span>
-            <span>XLSX</span>
-            <span>WEB</span>
+            <span>PDF</span><span>HTML</span><span>JS</span><span>CSV</span><span>JSON</span><span>XLSX</span><span>WEB</span>
           </div>
         </section>
 
         <section className="panel results">
           {!result && !loading && (
             <div className="empty">
-              <div className="empty-icon">\u2B21</div>
+              <div className="empty-icon">⬡</div>
               <p>No extraction yet. Paste a URL and run the pipeline.</p>
             </div>
           )}
@@ -269,7 +244,7 @@ export default function AdminDashboard() {
           {loading && (
             <div className="empty">
               <div className="loader" />
-              <p>Parsing source \u00b7 detecting format \u00b7 extracting entities\u2026</p>
+              <p>Parsing source · detecting format · extracting entities…</p>
             </div>
           )}
 
@@ -278,60 +253,32 @@ export default function AdminDashboard() {
               <div className="result-head">
                 <div>
                   <h2 className="panel-title">Extraction payload</h2>
-                  <p className="target-url" title={result.target}>
-                    {result.target}
-                  </p>
+                  <p className="target-url" title={result.target}>{result.target}</p>
                 </div>
                 <div className="bulk-actions">
-                  <button type="button" className="ghost-btn" onClick={copyAllEmails}>
-                    Copy emails
-                  </button>
-                  <button type="button" className="ghost-btn" onClick={copyAllAsCsv}>
-                    Copy CSV
-                  </button>
-                  <button type="button" className="ghost-btn" onClick={copyAllAsJson}>
-                    Copy JSON
-                  </button>
+                  <button type="button" className="ghost-btn" onClick={copyAllEmails}>Copy emails</button>
+                  <button type="button" className="ghost-btn" onClick={copyAllAsCsv}>Copy CSV</button>
+                  <button type="button" className="ghost-btn" onClick={copyAllAsJson}>Copy JSON</button>
                 </div>
               </div>
 
               <div className="tabs">
-                <button
-                  type="button"
-                  className={tab === 'emails' ? 'tab active' : 'tab'}
-                  onClick={() => setTab('emails')}
-                >
+                <button type="button" className={tab === 'emails' ? 'tab active' : 'tab'} onClick={() => setTab('emails')}>
                   Emails ({result.count})
                 </button>
-                <button
-                  type="button"
-                  className={tab === 'table' ? 'tab active' : 'tab'}
-                  onClick={() => setTab('table')}
-                >
+                <button type="button" className={tab === 'table' ? 'tab active' : 'tab'} onClick={() => setTab('table')}>
                   Data table ({result.preview?.length || 0})
                 </button>
-                <button
-                  type="button"
-                  className={tab === 'raw' ? 'tab active' : 'tab'}
-                  onClick={() => setTab('raw')}
-                >
+                <button type="button" className={tab === 'raw' ? 'tab active' : 'tab'} onClick={() => setTab('raw')}>
                   Raw
                 </button>
               </div>
 
               {tab === 'emails' && (
                 <div className="emails-panel">
-                  <input
-                    className="filter"
-                    type="search"
-                    placeholder="Filter emails\u2026"
-                    value={filter}
-                    onChange={(e) => setFilter(e.target.value)}
-                  />
+                  <input className="filter" type="search" placeholder="Filter emails…" value={filter} onChange={(e) => setFilter(e.target.value)} />
                   <div className="item-list">
-                    {filteredEmails.length === 0 && (
-                      <p className="muted">No emails in this extract.</p>
-                    )}
+                    {filteredEmails.length === 0 && <p className="muted">No emails in this extract.</p>}
                     {filteredEmails.map((email, i) => (
                       <div key={`${email}-${i}`} className="item-row">
                         <span className="item-idx">{i + 1}</span>
@@ -366,13 +313,9 @@ export default function AdminDashboard() {
                             <tr key={ri}>
                               <td className="idx">{ri + 1}</td>
                               {row.map((cell, ci) => (
-                                <td key={ci}>
-                                  <span className="cell">{String(cell ?? '')}</span>
-                                </td>
+                                <td key={ci}><span className="cell">{String(cell ?? '')}</span></td>
                               ))}
-                              <td>
-                                <CopyButton text={line} label="\u2398" />
-                              </td>
+                              <td><CopyButton text={line} label="⎘" /></td>
                             </tr>
                           );
                         })}
@@ -381,8 +324,7 @@ export default function AdminDashboard() {
                   )}
                   {(result.rows || 0) > (result.preview?.length || 0) && (
                     <p className="muted small">
-                      Showing first {result.preview?.length} of {result.rows} rows.
-                      Full set is in the emailed Excel report.
+                      Showing first {result.preview?.length} of {result.rows} rows. Full set is in the emailed Excel report.
                     </p>
                   )}
                 </div>
@@ -405,10 +347,7 @@ export default function AdminDashboard() {
                       2
                     )}
                   </pre>
-                  <CopyButton
-                    text={JSON.stringify(result, null, 2)}
-                    label="Copy full JSON"
-                  />
+                  <CopyButton text={JSON.stringify(result, null, 2)} label="Copy full JSON" />
                 </div>
               )}
             </>
@@ -447,8 +386,6 @@ export default function AdminDashboard() {
           </div>
         )}
       </section>
-
-      <link rel="stylesheet" href="/nexus-ui.css" />
     </div>
   );
 }
