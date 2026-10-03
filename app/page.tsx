@@ -16,11 +16,10 @@ export default function AdminDashboard() {
   const [adminEmail, setAdminEmail] = useState('');
   
   const [loading, setLoading] = useState(false);
-  const [result, setResult] = useState<{ target: string; matches: string[]; count: number } | null>(null);
+  const [result, setResult] = useState<{ target: string; matches: string[]; count: number; format?: string; rows?: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [history, setHistory] = useState<HistoryItem[]>([]);
 
-  // Fetch audit trail history on load
   useEffect(() => {
     fetchHistory();
   }, []);
@@ -59,8 +58,10 @@ export default function AdminDashboard() {
         target: data.target,
         matches: data.matches,
         count: data.count,
+        format: data.format,
+        rows: data.rows,
       });
-      fetchHistory(); // Refresh history trail
+      fetchHistory();
     } catch (err: any) {
       setError(err.message);
     } finally {
@@ -72,9 +73,10 @@ export default function AdminDashboard() {
     <div style={styles.body}>
       <div style={styles.container}>
         <h1 style={styles.headerTitle}>Parser & Admin Dashboard</h1>
-        <p style={styles.subtitle}>Manage extraction targets, trigger alerts, and audit historical results.</p>
+        <p style={styles.subtitle}>
+          Extract emails from XLSX, CSV, JSON, PDF, HTML, JavaScript, or any webpage URL.
+        </p>
 
-        {/* PARSER CONFIGURATION CARD */}
         <div style={styles.card}>
           <form onSubmit={handleSubmit}>
             <label style={styles.label}>
@@ -83,7 +85,7 @@ export default function AdminDashboard() {
                 type="text"
                 value={url}
                 onChange={(e) => setUrl(e.target.value)}
-                placeholder="https://example.com/file.xlsx"
+                placeholder="https://example.com/file.pdf  |  .html  |  .js  |  webpage"
                 required
                 style={styles.input}
               />
@@ -130,10 +132,13 @@ export default function AdminDashboard() {
           {error && <p style={styles.errorText}>{error}</p>}
         </div>
 
-        {/* LATEST RUN RESULTS */}
         {result && (
           <div style={styles.resultCard}>
-            <h3>Latest Run Results ({result.count} found)</h3>
+            <h3>
+              Latest Run Results ({result.count} emails
+              {result.format ? ` · format: ${result.format}` : ''}
+              {typeof result.rows === 'number' ? ` · ${result.rows} rows` : ''})
+            </h3>
             <div style={styles.resultsList}>
               {result.matches.slice(0, 100).map((item, index) => (
                 <div key={index} style={styles.resultItem}>• {item}</div>
@@ -141,13 +146,15 @@ export default function AdminDashboard() {
               {result.matches.length > 100 && (
                 <p style={styles.hint}>...and {result.matches.length - 100} more items saved to database & sent via email/telegram.</p>
               )}
+              {result.matches.length === 0 && (
+                <p style={styles.hint}>No emails found in this source (rows may still be in the Excel report).</p>
+              )}
             </div>
           </div>
         )}
 
         <hr style={styles.hr} />
 
-        {/* EXECUTION AUDIT TRAIL */}
         <div style={styles.card}>
           <h3>Execution Audit Trail (Neon Database)</h3>
           {history.length === 0 ? (
