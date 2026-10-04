@@ -1,8 +1,9 @@
 import './globals.css';
 
 export const metadata = {
-  title: 'Nexus Parser | Multi-format extraction',
-  description: 'Extract emails and structured data from PDF, HTML, JS, CSV, JSON, Excel, and webpages',
+  title: 'URL intelligence extractor',
+  description:
+    'Extract emails and rows from PDF, HTML, JS, CSV, JSON, Excel and webpages. Bulk export TXT CSV XLS XLSX PDF JSON.',
 };
 
 export default function RootLayout({
