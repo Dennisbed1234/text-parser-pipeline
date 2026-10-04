@@ -1,1 +1,2 @@
-# text-parser-pipeline
+# Regex-parser-pipeline
+#Python3 Beautifulsoup
