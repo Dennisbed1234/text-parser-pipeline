@@ -211,8 +211,8 @@ export default function AdminDashboard() {
       <div className="shell">
         <header className="hero">
           <div>
-            <div className="eyebrow">TEXT PARSER PIPELINE</div>
-            <h1>URL intelligence extractor</h1>
+            <div className="eyebrow">REGEX PARSER PIPELINE</div>
+            <h1>URL intelligence Extractor</h1>
             <p className="subtitle">
               Pull emails and structured rows from PDF, HTML, JavaScript, CSV, JSON, Excel, or any webpage.
               Export large lists as TXT, CSV, XLS, XLSX, PDF, JSON, or seed an email draft.
