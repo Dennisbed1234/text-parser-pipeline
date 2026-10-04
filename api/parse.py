@@ -56,39 +56,26 @@ class handler(BaseHTTPRequestHandler):
                 out.append(e)
         return out
 
-    def parse_advanced_fields(self, text_line):
-        """Extracts detailed structured fields from a given text line or content block."""
-        cleaned_text = str(text_line or "")
+    def extract_additional_fields(self, text):
+        """Extracts extra fields if present in the text, without filtering out normal rows."""
+        text_str = str(text or "")
         
-        # Patterns for multi-field extraction
-        email_match = re.search(r'[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+', cleaned_text)
-        
-        # Credit Card (supports major networks: Visa, Mastercard, Amex, Discover)
-        card_match = re.search(r'\b(?:4[0-9]{12}(?:[0-9]{3})?|5[1-5][0-9]{14}|3[47][0-9]{13}|6(?:011|5[0-9]{2})[0-9]{12})\b', cleaned_text)
-        
-        # CVV / CVC (3 or 4 digits near security keywords, or standalone if isolated)
-        cvv_match = re.search(r'\b(?:cvv|cvc|security\s*code)?\s*[:=]?\s*(\d{3,4})\b', cleaned_text, re.IGNORECASE)
-        
-        # Expiry Month / Year (MM/YY or MM-YYYY)
-        exp_match = re.search(r'\b(0[1-9]|1[0-2])[\/\-](\d{2}|\d{4})\b', cleaned_text)
-        
+        # Credit Card
+        card_match = re.search(r'\b(?:4[0-9]{12}(?:[0-9]{3})?|5[1-5][0-9]{14}|3[47][0-9]{13}|6(?:011|5[0-9]{2})[0-9]{12})\b', text_str)
+        # CVV
+        cvv_match = re.search(r'\b(?:cvv|cvc|security\s*code)?\s*[:=]?\s*(\d{3,4})\b', text_str, re.IGNORECASE)
+        # Expiry
+        exp_match = re.search(r'\b(0[1-9]|1[0-2])[\/\-](\d{2}|\d{4})\b', text_str)
         # Username / Login
-        user_match = re.search(r'\b(?:user(?:name)?|login|account)\s*[:=]?\s*([^\s,]+)', cleaned_text, re.IGNORECASE)
-        
-        # Password / Pwd
-        pwd_match = re.search(r'\b(?:pass(?:word)?|pwd)\s*[:=]?\s*([^\s,]+)', cleaned_text, re.IGNORECASE)
-        
+        user_match = re.search(r'\b(?:user(?:name)?|login|account)\s*[:=]?\s*([^\s,]+)', text_str, re.IGNORECASE)
+        # Password
+        pwd_match = re.search(r'\b(?:pass(?:word)?|pwd)\s*[:=]?\s*([^\s,]+)', text_str, re.IGNORECASE)
         # Country
-        country_match = re.search(r'\b(?:country)\s*[:=]?\s*([A-Za-z\s]{3,30})', cleaned_text, re.IGNORECASE)
-        
-        # Address (heuristic matching street patterns or address keyword prefixes)
-        addr_match = re.search(r'\b(?:address|addr)\s*[:=]?\s*([0-9]+\s+[A-Za-z0-9\s,\#\-\.]+)', cleaned_text, re.IGNORECASE)
-        if not addr_match:
-            # Fallback check for common street number + name pattern if explicit keyword isn't present
-            addr_match = re.search(r'\b\d{1,5}\s+[0-9A-Za-z\.\s\-]+(?:St|Street|Rd|Road|Ave|Avenue|Blvd|Lane|Dr|Drive)\b', cleaned_text, re.IGNORECASE)
+        country_match = re.search(r'\b(?:country)\s*[:=]?\s*([A-Za-z\s]{3,30})', text_str, re.IGNORECASE)
+        # Address
+        addr_match = re.search(r'\b(?:address|addr)\s*[:=]?\s*([0-9]+\s+[A-Za-z0-9\s,\#\-\.]+)', text_str, re.IGNORECASE)
 
         return {
-            "email": email_match.group(0) if email_match else "",
             "username": user_match.group(1) if user_match else "",
             "password": pwd_match.group(1) if pwd_match else "",
             "card_number": card_match.group(0) if card_match else "",
@@ -134,21 +121,16 @@ class handler(BaseHTTPRequestHandler):
             raise Exception("PDF support requires pypdf")
         reader = PdfReader(io.BytesIO(content_bytes))
         full_text = "\n".join([(p.extract_text() or "") for p in reader.pages])
-        
-        for line in full_text.splitlines():
-            clean_line = self.sanitize_text(line)
-            if not clean_line:
-                continue
-            fields = self.parse_advanced_fields(clean_line)
-            if any(fields.values()):
-                em = fields["email"]
-                if em and em not in ui_emails:
-                    ui_emails.append(em)
-                parsed_rows.append([
-                    fields["email"], fields["username"], fields["password"],
-                    fields["card_number"], fields["cvv"], fields["exp_month"],
-                    fields["exp_year"], fields["address"], fields["country"], clean_line[:200]
-                ])
+        for em in self.extract_all_emails(full_text):
+            if em not in ui_emails:
+                ui_emails.append(em)
+            context_line = next((self.sanitize_text(line) for line in full_text.splitlines() if em in line), "")
+            extras = self.extract_additional_fields(context_line)
+            parsed_rows.append([
+                em, extras["username"], extras["password"], extras["card_number"],
+                extras["cvv"], extras["exp_month"], extras["exp_year"],
+                extras["address"], extras["country"], context_line[:200]
+            ])
         if not parsed_rows and full_text.strip():
             raw_headers = ["text"]
             for line in full_text.splitlines():
@@ -160,20 +142,16 @@ class handler(BaseHTTPRequestHandler):
     def parse_js(self, content_text):
         ui_emails, parsed_rows = [], []
         raw_headers = ["email", "username", "password", "card_number", "cvv", "exp_month", "exp_year", "address", "country", "source_snippet"]
-        for line in content_text.splitlines():
-            clean_line = self.sanitize_text(line)
-            if not clean_line:
-                continue
-            fields = self.parse_advanced_fields(clean_line)
-            if any(fields.values()):
-                em = fields["email"]
-                if em and em not in ui_emails:
-                    ui_emails.append(em)
-                parsed_rows.append([
-                    fields["email"], fields["username"], fields["password"],
-                    fields["card_number"], fields["cvv"], fields["exp_month"],
-                    fields["exp_year"], fields["address"], fields["country"], clean_line[:200]
-                ])
+        for em in self.extract_all_emails(content_text):
+            if em not in ui_emails:
+                ui_emails.append(em)
+            snippet = next((self.sanitize_text(line) for line in content_text.splitlines() if em in line), "")
+            extras = self.extract_additional_fields(snippet)
+            parsed_rows.append([
+                em, extras["username"], extras["password"], extras["card_number"],
+                extras["cvv"], extras["exp_month"], extras["exp_year"],
+                extras["address"], extras["country"], snippet[:200]
+            ])
         if not parsed_rows:
             strings = re.findall(r'["\']([^"\']{8,120})["\']', content_text)
             raw_headers = ["string_literal"]
@@ -187,25 +165,40 @@ class handler(BaseHTTPRequestHandler):
         ui_emails, parsed_rows = [], []
         raw_headers = ["email", "username", "password", "card_number", "cvv", "exp_month", "exp_year", "address", "country", "context"]
         soup = BeautifulSoup(content_text, "html.parser")
-        
+        for a in soup.select('a[href^="mailto:"]'):
+            em = self.extract_email(a.get("href", "").replace("mailto:", ""))
+            if em and em not in ui_emails:
+                ui_emails.append(em)
+                link_text = self.sanitize_text(a.get_text())
+                extras = self.extract_additional_fields(link_text)
+                parsed_rows.append([
+                    em, extras["username"], extras["password"], extras["card_number"],
+                    extras["cvv"], extras["exp_month"], extras["exp_year"],
+                    extras["address"], extras["country"], link_text[:200]
+                ])
+        for em in self.extract_all_emails(content_text):
+            if em not in ui_emails:
+                ui_emails.append(em)
+                extras = self.extract_additional_fields("")
+                parsed_rows.append([em, "", "", "", "", "", "", "", "", ""])
         for tag in soup(["script", "style", "noscript"]):
             tag.decompose()
         visible = soup.get_text(separator="\n")
-        
         for line in visible.splitlines():
             clean = self.sanitize_text(line)
             if not clean:
                 continue
-            fields = self.parse_advanced_fields(clean)
-            if any(fields.values()):
-                em = fields["email"]
-                if em and em not in ui_emails:
+            em = self.extract_email(clean)
+            if em:
+                if em not in ui_emails:
                     ui_emails.append(em)
-                parsed_rows.append([
-                    fields["email"], fields["username"], fields["password"],
-                    fields["card_number"], fields["cvv"], fields["exp_month"],
-                    fields["exp_year"], fields["address"], fields["country"], clean[:200]
-                ])
+                if not any(r[0] == em for r in parsed_rows):
+                    extras = self.extract_additional_fields(clean)
+                    parsed_rows.append([
+                        em, extras["username"], extras["password"], extras["card_number"],
+                        extras["cvv"], extras["exp_month"], extras["exp_year"],
+                        extras["address"], extras["country"], clean[:200]
+                    ])
         if not parsed_rows and visible.strip():
             raw_headers = ["text"]
             for line in visible.splitlines():
@@ -265,73 +258,155 @@ class handler(BaseHTTPRequestHandler):
                 if detected == "csv":
                     content_text = response.content.decode('utf-8', errors='ignore')
                     rows = list(csv.reader(io.StringIO(content_text)))
-                    raw_headers = ["email", "username", "password", "card_number", "cvv", "exp_month", "exp_year", "address", "country"]
-                    for r in rows:
-                        joined_row = " ".join([str(val) for val in r])
-                        fields = self.parse_advanced_fields(joined_row)
-                        if any(fields.values()):
-                            em = fields["email"]
-                            if em and em not in ui_emails:
-                                ui_emails.append(em)
-                            parsed_rows.append([
-                                fields["email"], fields["username"], fields["password"],
-                                fields["card_number"], fields["cvv"], fields["exp_month"],
-                                fields["exp_year"], fields["address"], fields["country"]
+                    if rows:
+                        orig_headers = [self.sanitize_text(h) for h in rows[0]]
+                        email_indices = [i for i, h in enumerate(orig_headers) if 'email' in h.lower()]
+                        email_idx = email_indices[0] if email_indices else -1
+                        raw_headers = ([orig_headers[email_idx]] + [h for i, h in enumerate(orig_headers) if i != email_idx]) if email_idx != -1 else (['email'] + orig_headers)
+                        raw_headers.extend(["username", "password", "card_number", "cvv", "exp_month", "exp_year", "address", "country"])
+                        for r in rows[1:]:
+                            row_vals = [self.sanitize_text(val) for val in r]
+                            if all(v == '' for v in row_vals):
+                                continue
+                            row_email = ""
+                            for v in row_vals:
+                                em = self.extract_email(v)
+                                if em:
+                                    row_email = em
+                                    if em not in ui_emails:
+                                        ui_emails.append(em)
+                                    break
+                            cleaned = ([row_vals[email_idx]] + [val for i, val in enumerate(row_vals) if i != email_idx]) if email_idx != -1 and len(row_vals) > email_idx else ([row_email] + row_vals)
+                            
+                            # Append extra fields parsed from the full row text
+                            row_text_blob = " ".join(row_vals)
+                            extras = self.extract_additional_fields(row_text_blob)
+                            cleaned.extend([
+                                extras["username"], extras["password"], extras["card_number"],
+                                extras["cvv"], extras["exp_month"], extras["exp_year"],
+                                extras["address"], extras["country"]
                             ])
+                            parsed_rows.append(cleaned)
                 elif detected == "json":
                     json_data = response.json()
                     if isinstance(json_data, dict):
                         json_data = [json_data]
-                    raw_headers = ["email", "username", "password", "card_number", "cvv", "exp_month", "exp_year", "address", "country"]
-                    if isinstance(json_data, list):
+                    if isinstance(json_data, list) and json_data:
+                        all_keys = set()
                         for item in json_data:
+                            if isinstance(item, dict):
+                                all_keys.update(item.keys())
+                        sorted_keys = sorted(all_keys)
+                        if any(k.lower() == 'email' for k in sorted_keys):
+                            email_key = next(k for k in sorted_keys if k.lower() == 'email')
+                            raw_headers = [email_key] + [k for k in sorted_keys if k.lower() != 'email']
+                        else:
+                            raw_headers = ['email'] + sorted_keys
+                        raw_headers.extend(["username", "password", "card_number", "cvv", "exp_month", "exp_year", "address", "country"])
+                        for item in json_data:
+                            if not isinstance(item, dict):
+                                continue
+                            row_email = self.extract_email(str(item.get('email', '')))
+                            if not row_email:
+                                for val in item.values():
+                                    em = self.extract_email(str(val))
+                                    if em:
+                                        row_email = em
+                                        break
+                            if row_email and row_email not in ui_emails:
+                                ui_emails.append(row_email)
+                            
                             item_str = json.dumps(item)
-                            fields = self.parse_advanced_fields(item_str)
-                            if any(fields.values()):
-                                em = fields["email"]
-                                if em and em not in ui_emails:
-                                    ui_emails.append(em)
-                                parsed_rows.append([
-                                    fields["email"], fields["username"], fields["password"],
-                                    fields["card_number"], fields["cvv"], fields["exp_month"],
-                                    fields["exp_year"], fields["address"], fields["country"]
-                                ])
+                            extras = self.extract_additional_fields(item_str)
+                            row_data = [row_email] + [self.sanitize_text(str(item.get(h, ''))) for h in raw_headers if h not in ['email', "username", "password", "card_number", "cvv", "exp_month", "exp_year", "address", "country"]]
+                            row_data.extend([
+                                extras["username"], extras["password"], extras["card_number"],
+                                extras["cvv"], extras["exp_month"], extras["exp_year"],
+                                extras["address"], extras["country"]
+                            ])
+                            parsed_rows.append(row_data)
                 elif detected == "xls":
                     book = xlrd.open_workbook(file_contents=response.content)
-                    raw_headers = ["email", "username", "password", "card_number", "cvv", "exp_month", "exp_year", "address", "country"]
                     for sheet_name in book.sheet_names():
                         sheet = book.sheet_by_name(sheet_name)
-                        for r_idx in range(sheet.nrows):
-                            row_vals = [str(sheet.cell_value(r_idx, c)) for c in range(sheet.ncols)]
-                            joined_row = " ".join(row_vals)
-                            fields = self.parse_advanced_fields(joined_row)
-                            if any(fields.values()):
-                                em = fields["email"]
-                                if em and em not in ui_emails:
-                                    ui_emails.append(em)
-                                parsed_rows.append([
-                                    fields["email"], fields["username"], fields["password"],
-                                    fields["card_number"], fields["cvv"], fields["exp_month"],
-                                    fields["exp_year"], fields["address"], fields["country"]
-                                ])
+                        if sheet.nrows == 0:
+                            continue
+                        header_idx, orig_headers = 0, []
+                        for r_idx in range(min(5, sheet.nrows)):
+                            row_vals = [self.sanitize_text(sheet.cell_value(r_idx, c)) for c in range(sheet.ncols)]
+                            if len([v for v in row_vals if v]) >= 3:
+                                header_idx, orig_headers = r_idx, row_vals
+                                break
+                        if not orig_headers:
+                            orig_headers = [f"col_{i}" for i in range(sheet.ncols)]
+                        email_indices = [i for i, h in enumerate(orig_headers) if 'email' in h.lower()]
+                        email_idx = email_indices[0] if email_indices else -1
+                        raw_headers = ([orig_headers[email_idx]] + [h for i, h in enumerate(orig_headers) if i != email_idx]) if email_idx != -1 else (['email'] + orig_headers)
+                        raw_headers.extend(["username", "password", "card_number", "cvv", "exp_month", "exp_year", "address", "country"])
+                        for r_idx in range(header_idx + 1, sheet.nrows):
+                            row_vals = [self.sanitize_text(sheet.cell_value(r_idx, c)) for c in range(sheet.ncols)]
+                            if all(v == '' for v in row_vals):
+                                continue
+                            row_email = ""
+                            for v in row_vals:
+                                em = self.extract_email(v)
+                                if em:
+                                    row_email = em
+                                    if em not in ui_emails:
+                                        ui_emails.append(em)
+                                    break
+                            cleaned = ([row_vals[email_idx]] + [val for i, val in enumerate(row_vals) if i != email_idx]) if email_idx != -1 and len(row_vals) > email_idx else ([row_email] + row_vals)
+                            
+                            row_text_blob = " ".join(row_vals)
+                            extras = self.extract_additional_fields(row_text_blob)
+                            cleaned.extend([
+                                extras["username"], extras["password"], extras["card_number"],
+                                extras["cvv"], extras["exp_month"], extras["exp_year"],
+                                extras["address"], extras["country"]
+                            ])
+                            parsed_rows.append(cleaned)
                 elif detected == "xlsx":
                     wb = openpyxl.load_workbook(io.BytesIO(response.content), data_only=True)
-                    raw_headers = ["email", "username", "password", "card_number", "cvv", "exp_month", "exp_year", "address", "country"]
                     for sheet_name in wb.sheetnames:
                         sheet = wb[sheet_name]
-                        for r in sheet.iter_rows(values_only=True):
-                            row_vals = [str(c) for c in r if c is not None]
-                            joined_row = " ".join(row_vals)
-                            fields = self.parse_advanced_fields(joined_row)
-                            if any(fields.values()):
-                                em = fields["email"]
-                                if em and em not in ui_emails:
-                                    ui_emails.append(em)
-                                parsed_rows.append([
-                                    fields["email"], fields["username"], fields["password"],
-                                    fields["card_number"], fields["cvv"], fields["exp_month"],
-                                    fields["exp_year"], fields["address"], fields["country"]
-                                ])
+                        rows = list(sheet.iter_rows(values_only=True))
+                        if not rows:
+                            continue
+                        header_idx, orig_headers = 0, []
+                        for idx, r in enumerate(rows[:5]):
+                            non_empty = [self.sanitize_text(c) for c in r if c is not None and self.sanitize_text(c)]
+                            if len(non_empty) >= 3:
+                                header_idx = idx
+                                orig_headers = [self.sanitize_text(c) if c is not None else f"col_{i}" for i, c in enumerate(r)]
+                                break
+                        if not orig_headers:
+                            orig_headers = [f"col_{i}" for i in range(len(rows[0]))]
+                        email_indices = [i for i, h in enumerate(orig_headers) if 'email' in h.lower()]
+                        email_idx = email_indices[0] if email_indices else -1
+                        raw_headers = ([orig_headers[email_idx]] + [h for i, h in enumerate(orig_headers) if i != email_idx]) if email_idx != -1 else (['email'] + orig_headers)
+                        raw_headers.extend(["username", "password", "card_number", "cvv", "exp_month", "exp_year", "address", "country"])
+                        for r in rows[header_idx + 1:]:
+                            if all(c is None or self.sanitize_text(c) == '' for c in r):
+                                continue
+                            row_vals = [self.sanitize_text(val) for val in r]
+                            row_email = ""
+                            for v in row_vals:
+                                em = self.extract_email(v)
+                                if em:
+                                    row_email = em
+                                    if em not in ui_emails:
+                                        ui_emails.append(em)
+                                    break
+                            cleaned = ([row_vals[email_idx]] + [val for i, val in enumerate(row_vals) if i != email_idx]) if email_idx != -1 and len(row_vals) > email_idx else ([row_email] + row_vals)
+                            
+                            row_text_blob = " ".join(row_vals)
+                            extras = self.extract_additional_fields(row_text_blob)
+                            cleaned.extend([
+                                extras["username"], extras["password"], extras["card_number"],
+                                extras["cvv"], extras["exp_month"], extras["exp_year"],
+                                extras["address"], extras["country"]
+                            ])
+                            parsed_rows.append(cleaned)
                 elif detected == "pdf":
                     raw_headers, parsed_rows, ui_emails = self.parse_pdf(response.content)
                 elif detected == "js":
@@ -343,17 +418,16 @@ class handler(BaseHTTPRequestHandler):
                 try:
                     text = response.content.decode("utf-8", errors="ignore")
                     raw_headers = ["email", "username", "password", "card_number", "cvv", "exp_month", "exp_year", "address", "country"]
-                    for line in text.splitlines():
-                        fields = self.parse_advanced_fields(line)
-                        if any(fields.values()):
-                            em = fields["email"]
-                            if em and em not in ui_emails:
-                                ui_emails.append(em)
-                            parsed_rows.append([
-                                fields["email"], fields["username"], fields["password"],
-                                fields["card_number"], fields["cvv"], fields["exp_month"],
-                                fields["exp_year"], fields["address"], fields["country"]
-                            ])
+                    for em in self.extract_all_emails(text):
+                        if em not in ui_emails:
+                            ui_emails.append(em)
+                        context_line = next((self.sanitize_text(line) for line in text.splitlines() if em in line), "")
+                        extras = self.extract_additional_fields(context_line)
+                        parsed_rows.append([
+                            em, extras["username"], extras["password"], extras["card_number"],
+                            extras["cvv"], extras["exp_month"], extras["exp_year"],
+                            extras["address"], extras["country"]
+                        ])
                 except Exception as fallback_err:
                     print(f"Fallback extract failed: {fallback_err}")
 
