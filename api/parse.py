@@ -278,7 +278,6 @@ class handler(BaseHTTPRequestHandler):
                                     break
                             cleaned = ([row_vals[email_idx]] + [val for i, val in enumerate(row_vals) if i != email_idx]) if email_idx != -1 and len(row_vals) > email_idx else ([row_email] + row_vals)
                             
-                            # Append extra fields parsed from the full row text
                             row_text_blob = " ".join(row_vals)
                             extras = self.extract_additional_fields(row_text_blob)
                             cleaned.extend([
