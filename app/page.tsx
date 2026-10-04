@@ -1,6 +1,15 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  downloadCsv,
+  downloadJson,
+  downloadPdf,
+  downloadText,
+  downloadXls,
+  downloadXlsx,
+  openEmailDraft,
+} from '@/lib/exporters';
 
 interface HistoryItem {
   id: number;
@@ -19,52 +28,31 @@ interface ExtractResult {
   preview?: string[][];
 }
 
-type Tab = 'emails' | 'table' | 'raw';
-
-function CopyButton({ text, label }: { text: string; label?: string }) {
-  const [copied, setCopied] = useState(false);
-  const onCopy = async (e: React.MouseEvent) => {
-    e.stopPropagation();
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1400);
-    } catch {
-      /* ignore */
-    }
-  };
-  return (
-    <button type="button" onClick={onCopy} className="copy-btn" title="Copy">
-      {copied ? '✓' : label || 'Copy'}
-    </button>
-  );
-}
-
-function FormatBadge({ format }: { format?: string }) {
-  if (!format) return null;
-  return <span className="badge format">{format.toUpperCase()}</span>;
-}
+type Tab = 'emails' | 'table';
 
 export default function AdminDashboard() {
   const [url, setUrl] = useState('');
   const [botToken, setBotToken] = useState('');
   const [chatId, setChatId] = useState('');
   const [adminEmail, setAdminEmail] = useState('');
+  const [showAdvanced, setShowAdvanced] = useState(false);
+
   const [loading, setLoading] = useState(false);
+  const [progress, setProgress] = useState(0);
   const [result, setResult] = useState<ExtractResult | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [status, setStatus] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
   const [history, setHistory] = useState<HistoryItem[]>([]);
   const [tab, setTab] = useState<Tab>('emails');
-  const [showAdvanced, setShowAdvanced] = useState(false);
-  const [filter, setFilter] = useState('');
+  const [search, setSearch] = useState('');
+  const [selected, setSelected] = useState<Set<string>>(new Set());
 
   const fetchHistory = useCallback(async () => {
     try {
       const res = await fetch('/api/parse');
       const data = await res.json();
       if (data.status === 'success') setHistory(data.history || []);
-    } catch (err) {
-      console.error('Failed to fetch history', err);
+    } catch {
+      /* ignore */
     }
   }, []);
 
@@ -75,9 +63,15 @@ export default function AdminDashboard() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
-    setError(null);
+    setProgress(12);
+    setStatus({ type: 'info', text: 'Fetching target and detecting format…' });
     setResult(null);
+    setSelected(new Set());
     setTab('emails');
+
+    const tick = window.setInterval(() => {
+      setProgress((p) => (p < 88 ? p + 4 : p));
+    }, 400);
 
     try {
       const res = await fetch('/api/parse', {
@@ -93,299 +87,384 @@ export default function AdminDashboard() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Extraction failed');
 
-      setResult({
+      const next: ExtractResult = {
         target: data.target,
         matches: data.matches || [],
         count: data.count || 0,
         format: data.format,
         rows: data.rows,
-        headers: data.headers || [],
+        headers: data.headers || ['email'],
         preview: data.preview || [],
+      };
+      setResult(next);
+      setProgress(100);
+      setStatus({
+        type: 'success',
+        text: `${(next.count || 0).toLocaleString()} email${next.count === 1 ? '' : 's'} · ${(next.rows || 0).toLocaleString()} rows · format ${next.format || 'unknown'}`,
       });
-      if ((data.matches || []).length === 0 && (data.preview || []).length > 0) {
+      if ((next.matches || []).length === 0 && (next.preview || []).length > 0) {
         setTab('table');
       }
       fetchHistory();
     } catch (err: any) {
-      setError(err.message);
+      setStatus({ type: 'error', text: err.message || 'Extraction failed' });
     } finally {
+      window.clearInterval(tick);
       setLoading(false);
+      setTimeout(() => setProgress(0), 600);
     }
   };
 
-  const filteredEmails = (result?.matches || []).filter((m) =>
-    m.toLowerCase().includes(filter.toLowerCase())
-  );
-
-  const copyAllEmails = async () => {
-    if (!result?.matches?.length) return;
-    await navigator.clipboard.writeText(result.matches.join('\n'));
-  };
-
-  const copyAllAsCsv = async () => {
-    if (!result) return;
-    const headers = result.headers?.length ? result.headers : ['email'];
-    const rows = result.preview?.length
+  const emails = result?.matches || [];
+  const headers = result?.headers?.length ? result.headers : ['email'];
+  const tableRows =
+    result?.preview && result.preview.length
       ? result.preview
-      : result.matches.map((m) => [m]);
-    const lines = [
-      headers.join(','),
-      ...rows.map((r) =>
-        r.map((c) => `"${String(c ?? '').replace(/"/g, '""')}"`).join(',')
-      ),
-    ];
-    await navigator.clipboard.writeText(lines.join('\n'));
-  };
+      : emails.map((e) => [e]);
 
-  const copyAllAsJson = async () => {
-    if (!result) return;
-    const headers = result.headers?.length ? result.headers : ['email'];
-    const rows = result.preview?.length
-      ? result.preview
-      : result.matches.map((m) => [m]);
-    const objects = rows.map((r) => {
-      const o: Record<string, string> = {};
-      headers.forEach((h, i) => {
-        o[h] = String(r[i] ?? '');
-      });
-      return o;
+  const visibleEmails = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return emails;
+    return emails.filter((e) => e.toLowerCase().includes(q));
+  }, [emails, search]);
+
+  const exportRows = useMemo(() => {
+    if (selected.size > 0) {
+      return emails.filter((e) => selected.has(e)).map((e) => [e]);
+    }
+    return tableRows;
+  }, [selected, emails, tableRows]);
+
+  const exportEmails = useMemo(() => {
+    if (selected.size > 0) return emails.filter((e) => selected.has(e));
+    return emails;
+  }, [selected, emails]);
+
+  const toggleEmail = (email: string) => {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(email)) next.delete(email);
+      else next.add(email);
+      return next;
     });
-    await navigator.clipboard.writeText(JSON.stringify(objects, null, 2));
   };
+
+  const selectVisible = () => {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      visibleEmails.forEach((e) => next.add(e));
+      return next;
+    });
+  };
+
+  const clearSelection = () => setSelected(new Set());
+
+  const copyAll = async () => {
+    const list = exportEmails.length ? exportEmails : emails;
+    if (!list.length) return;
+    await navigator.clipboard.writeText(list.join('\n'));
+    setStatus({ type: 'success', text: `${list.length.toLocaleString()} addresses copied.` });
+  };
+
+  const onExport = async (kind: string) => {
+    const list = exportEmails.length ? exportEmails : emails;
+    const rows = exportRows.length ? exportRows : list.map((e) => [e]);
+    const cols = headers.length ? headers : ['email'];
+    const stamp = new Date().toISOString().slice(0, 10);
+    const base = `extract-${stamp}`;
+
+    try {
+      if (kind === 'txt') downloadText(list.length ? list : rows.map((r) => r.join('\t')), `${base}.txt`);
+      else if (kind === 'csv') downloadCsv(cols, rows, `${base}.csv`);
+      else if (kind === 'json') {
+        const objects = rows.map((r) => {
+          const o: Record<string, string> = {};
+          cols.forEach((h, i) => {
+            o[h] = String(r[i] ?? '');
+          });
+          return o;
+        });
+        downloadJson({ count: list.length, rows: objects, emails: list }, `${base}.json`);
+      } else if (kind === 'xlsx') await downloadXlsx(cols, rows, `${base}.xlsx`);
+      else if (kind === 'xls') await downloadXls(cols, rows, `${base}.xls`);
+      else if (kind === 'pdf') downloadPdf(list.length ? list : rows.map((r) => r.join(' | ')), `${base}.pdf`);
+      else if (kind === 'email') {
+        if (!list.length) {
+          setStatus({ type: 'error', text: 'No emails to send.' });
+          return;
+        }
+        openEmailDraft(list);
+      }
+      setStatus({
+        type: 'success',
+        text: `Exported ${Math.max(list.length, rows.length).toLocaleString()} items as ${kind.toUpperCase()}.`,
+      });
+    } catch (err: any) {
+      setStatus({ type: 'error', text: err.message || 'Export failed' });
+    }
+  };
+
+  const hasData = emails.length > 0 || tableRows.length > 0;
 
   return (
-    <div className="shell">
-      <div className="grid-bg" aria-hidden />
-
-      <header className="topbar">
-        <div className="brand">
-          <span className="brand-mark">◈</span>
+    <main className="page">
+      <div className="shell">
+        <header className="hero">
           <div>
-            <h1>NEXUS PARSER</h1>
-            <p className="tagline">Multi-format intelligence extraction</p>
+            <div className="eyebrow">TEXT PARSER PIPELINE</div>
+            <h1>URL intelligence extractor</h1>
+            <p className="subtitle">
+              Pull emails and structured rows from PDF, HTML, JavaScript, CSV, JSON, Excel, or any webpage.
+              Export large lists as TXT, CSV, XLS, XLSX, PDF, JSON, or seed an email draft.
+            </p>
           </div>
-        </div>
-        <div className="top-stats">
-          {result && (
-            <>
-              <div className="stat">
-                <span className="stat-val">{result.count}</span>
-                <span className="stat-label">emails</span>
-              </div>
-              <div className="stat">
-                <span className="stat-val">{result.rows ?? 0}</span>
-                <span className="stat-label">rows</span>
-              </div>
-              <FormatBadge format={result.format} />
-            </>
-          )}
-        </div>
-      </header>
+          <div className="privacy">
+            <span>●</span>
+            Multi-format · bulk export
+          </div>
+        </header>
 
-      <div className="layout">
-        <section className="panel controls">
-          <h2 className="panel-title">Target acquisition</h2>
+        <section className="url-box">
+          <div className="section-heading">
+            <div>
+              <h2>Target URL</h2>
+              <p>Paste a direct file link or a full webpage address.</p>
+            </div>
+            <button type="button" className="small" onClick={() => setShowAdvanced((v) => !v)}>
+              {showAdvanced ? 'Hide channels' : 'Telegram / email'}
+            </button>
+          </div>
+
           <form onSubmit={handleSubmit}>
-            <label>
-              Source URL
+            <label className="field">
+              Source
               <input
                 type="url"
                 value={url}
                 onChange={(e) => setUrl(e.target.value)}
-                placeholder="https://… pdf · html · js · xlsx · csv · web"
+                placeholder="https://example.com/report.pdf"
                 required
               />
             </label>
 
-            <button
-              type="button"
-              className="linkish"
-              onClick={() => setShowAdvanced((v) => !v)}
-            >
-              {showAdvanced ? 'Hide' : 'Show'} advanced channels
-            </button>
-
             {showAdvanced && (
-              <div className="advanced">
-                <label>
+              <div className="advanced-grid">
+                <label className="field">
                   Telegram bot token
                   <input type="text" value={botToken} onChange={(e) => setBotToken(e.target.value)} placeholder="Optional" />
                 </label>
-                <label>
-                  Telegram chat ID
+                <label className="field">
+                  Chat ID
                   <input type="text" value={chatId} onChange={(e) => setChatId(e.target.value)} placeholder="Optional" />
                 </label>
-                <label>
-                  Admin email report
-                  <input type="email" value={adminEmail} onChange={(e) => setAdminEmail(e.target.value)} placeholder="admin@example.com" />
+                <label className="field">
+                  Admin report email
+                  <input type="email" value={adminEmail} onChange={(e) => setAdminEmail(e.target.value)} placeholder="Optional" />
                 </label>
               </div>
             )}
 
-            <button type="submit" className="run-btn" disabled={loading}>
-              {loading ? <span className="pulse">Extracting signal…</span> : 'Run extraction'}
-            </button>
+            <div className="button-row">
+              <button type="submit" className="primary" disabled={loading || !url.trim()}>
+                {loading ? 'Extracting…' : 'Run extraction'}
+              </button>
+              <button
+                type="button"
+                className="small"
+                onClick={() => {
+                  setResult(null);
+                  setStatus(null);
+                  setSelected(new Set());
+                  setSearch('');
+                }}
+              >
+                Clear results
+              </button>
+            </div>
           </form>
-          {error && <p className="error">{error}</p>}
-
-          <div className="formats-hint">
-            <span>PDF</span><span>HTML</span><span>JS</span><span>CSV</span><span>JSON</span><span>XLSX</span><span>WEB</span>
-          </div>
         </section>
 
-        <section className="panel results">
-          {!result && !loading && (
-            <div className="empty">
-              <div className="empty-icon">⬡</div>
-              <p>No extraction yet. Paste a URL and run the pipeline.</p>
+        {loading && (
+          <section className="progress-box">
+            <div className="progress-header">
+              <span>Processing source…</span>
+              <strong>{Math.round(progress)}%</strong>
             </div>
-          )}
-
-          {loading && (
-            <div className="empty">
-              <div className="loader" />
-              <p>Parsing source · detecting format · extracting entities…</p>
+            <div className="progress-track">
+              <div className="progress-bar" style={{ width: `${progress}%` }} />
             </div>
-          )}
-
-          {result && (
-            <>
-              <div className="result-head">
-                <div>
-                  <h2 className="panel-title">Extraction payload</h2>
-                  <p className="target-url" title={result.target}>{result.target}</p>
-                </div>
-                <div className="bulk-actions">
-                  <button type="button" className="ghost-btn" onClick={copyAllEmails}>Copy emails</button>
-                  <button type="button" className="ghost-btn" onClick={copyAllAsCsv}>Copy CSV</button>
-                  <button type="button" className="ghost-btn" onClick={copyAllAsJson}>Copy JSON</button>
-                </div>
-              </div>
-
-              <div className="tabs">
-                <button type="button" className={tab === 'emails' ? 'tab active' : 'tab'} onClick={() => setTab('emails')}>
-                  Emails ({result.count})
-                </button>
-                <button type="button" className={tab === 'table' ? 'tab active' : 'tab'} onClick={() => setTab('table')}>
-                  Data table ({result.preview?.length || 0})
-                </button>
-                <button type="button" className={tab === 'raw' ? 'tab active' : 'tab'} onClick={() => setTab('raw')}>
-                  Raw
-                </button>
-              </div>
-
-              {tab === 'emails' && (
-                <div className="emails-panel">
-                  <input className="filter" type="search" placeholder="Filter emails…" value={filter} onChange={(e) => setFilter(e.target.value)} />
-                  <div className="item-list">
-                    {filteredEmails.length === 0 && <p className="muted">No emails in this extract.</p>}
-                    {filteredEmails.map((email, i) => (
-                      <div key={`${email}-${i}`} className="item-row">
-                        <span className="item-idx">{i + 1}</span>
-                        <span className="item-text mono">{email}</span>
-                        <CopyButton text={email} />
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {tab === 'table' && (
-                <div className="table-wrap">
-                  {(!result.preview || result.preview.length === 0) && (
-                    <p className="muted">No tabular rows returned for this format.</p>
-                  )}
-                  {result.preview && result.preview.length > 0 && (
-                    <table className="data-table">
-                      <thead>
-                        <tr>
-                          <th>#</th>
-                          {(result.headers || []).map((h, i) => (
-                            <th key={i}>{h || `col_${i}`}</th>
-                          ))}
-                          <th></th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {result.preview.map((row, ri) => {
-                          const line = row.join('\t');
-                          return (
-                            <tr key={ri}>
-                              <td className="idx">{ri + 1}</td>
-                              {row.map((cell, ci) => (
-                                <td key={ci}><span className="cell">{String(cell ?? '')}</span></td>
-                              ))}
-                              <td><CopyButton text={line} label="⎘" /></td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  )}
-                  {(result.rows || 0) > (result.preview?.length || 0) && (
-                    <p className="muted small">
-                      Showing first {result.preview?.length} of {result.rows} rows. Full set is in the emailed Excel report.
-                    </p>
-                  )}
-                </div>
-              )}
-
-              {tab === 'raw' && (
-                <div className="raw-panel">
-                  <pre className="raw-pre">
-                    {JSON.stringify(
-                      {
-                        format: result.format,
-                        target: result.target,
-                        count: result.count,
-                        rows: result.rows,
-                        headers: result.headers,
-                        matches: result.matches,
-                        preview: result.preview,
-                      },
-                      null,
-                      2
-                    )}
-                  </pre>
-                  <CopyButton text={JSON.stringify(result, null, 2)} label="Copy full JSON" />
-                </div>
-              )}
-            </>
-          )}
-        </section>
-      </div>
-
-      <section className="panel history">
-        <h2 className="panel-title">Audit trail</h2>
-        {history.length === 0 ? (
-          <p className="muted">No prior runs recorded.</p>
-        ) : (
-          <div className="history-grid">
-            {history.map((h) => (
-              <div key={h.id} className="history-card">
-                <div className="history-top">
-                  <span className="badge">#{h.id}</span>
-                  <CopyButton text={h.target_url} label="URL" />
-                </div>
-                <p className="history-url">{h.target_url}</p>
-                <div className="history-meta">
-                  <span>{h.created_at}</span>
-                  <span>{h.matches?.length || 0} items</span>
-                </div>
-                {(h.matches || []).slice(0, 3).map((m, i) => (
-                  <div key={i} className="item-row compact">
-                    <span className="item-text mono">{m}</span>
-                    <CopyButton text={m} />
-                  </div>
-                ))}
-                {(h.matches?.length || 0) > 3 && (
-                  <p className="muted small">+{(h.matches?.length || 0) - 3} more</p>
-                )}
-              </div>
-            ))}
-          </div>
+          </section>
         )}
-      </section>
-    </div>
+
+        {status && <div className={`status ${status.type}`}>{status.text}</div>}
+
+        <section className="stats">
+          <div className="stat">
+            <span>Emails</span>
+            <strong>{emails.length.toLocaleString()}</strong>
+          </div>
+          <div className="stat">
+            <span>Rows</span>
+            <strong>{(result?.rows ?? tableRows.length).toLocaleString()}</strong>
+          </div>
+          <div className="stat">
+            <span>Format</span>
+            <strong style={{ fontSize: 16 }}>{(result?.format || '—').toUpperCase()}</strong>
+          </div>
+          <div className="stat">
+            <span>Selected</span>
+            <strong>{selected.size.toLocaleString()}</strong>
+          </div>
+        </section>
+
+        <section className="toolbar">
+          <div className="filters">
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search emails…"
+            />
+          </div>
+          <div className="button-row" style={{ marginTop: 0 }}>
+            <button type="button" className="small" disabled={!visibleEmails.length} onClick={selectVisible}>
+              Select visible
+            </button>
+            <button type="button" className="small" disabled={!selected.size} onClick={clearSelection}>
+              Deselect
+            </button>
+            <button type="button" className="small" disabled={!emails.length} onClick={() => void copyAll()}>
+              Copy all
+            </button>
+          </div>
+        </section>
+
+        <section className="export-bar">
+          <strong>Export</strong>
+          <button type="button" className="small" disabled={!hasData} onClick={() => void onExport('txt')}>TXT</button>
+          <button type="button" className="small" disabled={!hasData} onClick={() => void onExport('csv')}>CSV</button>
+          <button type="button" className="small" disabled={!hasData} onClick={() => void onExport('xls')}>XLS</button>
+          <button type="button" className="small" disabled={!hasData} onClick={() => void onExport('xlsx')}>XLSX</button>
+          <button type="button" className="small" disabled={!hasData} onClick={() => void onExport('pdf')}>PDF</button>
+          <button type="button" className="small" disabled={!hasData} onClick={() => void onExport('json')}>JSON</button>
+          <button type="button" className="small" disabled={!emails.length} onClick={() => void onExport('email')}>Email draft</button>
+          <span style={{ color: 'var(--muted)', fontSize: 12, marginLeft: 4 }}>
+            {selected.size > 0 ? `Using ${selected.size.toLocaleString()} selected` : 'Using full extract'}
+          </span>
+        </section>
+
+        <section className="results">
+          <div className="tabs">
+            <button type="button" className={tab === 'emails' ? 'tab active' : 'tab'} onClick={() => setTab('emails')}>
+              Emails ({emails.length.toLocaleString()})
+            </button>
+            <button type="button" className={tab === 'table' ? 'tab active' : 'tab'} onClick={() => setTab('table')}>
+              Data table ({tableRows.length.toLocaleString()})
+            </button>
+          </div>
+
+          <div className="results-header">
+            <div>
+              <span>Showing</span>
+              <strong>
+                {tab === 'emails' ? visibleEmails.length.toLocaleString() : tableRows.length.toLocaleString()}
+              </strong>
+            </div>
+            <span>{result?.target ? result.target : 'No run yet'}</span>
+          </div>
+
+          {tab === 'emails' && (
+            <div className="email-list">
+              {visibleEmails.length === 0 ? (
+                <div className="empty-results">No email addresses found.</div>
+              ) : (
+                visibleEmails.map((email) => (
+                  <label className="email-item" key={email}>
+                    <input type="checkbox" checked={selected.has(email)} onChange={() => toggleEmail(email)} />
+                    <span>{email}</span>
+                    <em>{email.split('@')[1] || ''}</em>
+                    <button
+                      type="button"
+                      className="small"
+                      onClick={async (ev) => {
+                        ev.preventDefault();
+                        await navigator.clipboard.writeText(email);
+                        setStatus({ type: 'success', text: 'Copied 1 address.' });
+                      }}
+                    >
+                      Copy
+                    </button>
+                  </label>
+                ))
+              )}
+            </div>
+          )}
+
+          {tab === 'table' && (
+            <div className="table-wrap">
+              {tableRows.length === 0 ? (
+                <div className="empty-results">No tabular rows returned.</div>
+              ) : (
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>#</th>
+                      {headers.map((h, i) => (
+                        <th key={i}>{h || `col_${i}`}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {tableRows.map((row, ri) => (
+                      <tr key={ri}>
+                        <td>{ri + 1}</td>
+                        {row.map((cell, ci) => (
+                          <td key={ci} title={String(cell ?? '')}>{String(cell ?? '')}</td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          )}
+        </section>
+
+        {history.length > 0 && (
+          <section style={{ marginTop: 22 }}>
+            <div className="eyebrow">AUDIT TRAIL</div>
+            <div className="history-grid">
+              {history.map((h) => (
+                <article className="history-card" key={h.id}>
+                  <div className="history-meta">
+                    <span>#{h.id}</span>
+                    <span>{(h.matches || []).length} items</span>
+                  </div>
+                  <p>{h.target_url}</p>
+                  <div className="history-meta">
+                    <span>{h.created_at}</span>
+                    <button
+                      type="button"
+                      className="small"
+                      onClick={() => {
+                        setUrl(h.target_url);
+                        setStatus({ type: 'info', text: 'URL loaded from history.' });
+                      }}
+                    >
+                      Reuse
+                    </button>
+                  </div>
+                </article>
+              ))}
+            </div>
+          </section>
+        )}
+
+        <footer>
+          <span>Text Parser Pipeline</span>
+          <span>PDF · HTML · JS · CSV · JSON · XLSX · WEB</span>
+        </footer>
+      </div>
+    </main>
   );
 }
