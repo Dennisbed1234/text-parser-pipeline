@@ -103,6 +103,8 @@ class handler(BaseHTTPRequestHandler):
             return "pdf"
         if url_lower.endswith(".js") or "javascript" in ctype or "ecmascript" in ctype:
             return "js"
+        if url_lower.endswith(".txt") or "text/plain" in ctype:
+            return "txt"
         if url_lower.endswith((".html", ".htm")) or "text/html" in ctype:
             return "html"
         head = response.content[:200].lstrip()
@@ -159,6 +161,34 @@ class handler(BaseHTTPRequestHandler):
                 clean = self.sanitize_text(s)
                 if clean and "@" not in clean:
                     parsed_rows.append([clean])
+        return raw_headers, parsed_rows, ui_emails
+
+    def parse_txt(self, content_text):
+        ui_emails, parsed_rows = [], []
+        raw_headers = ["email", "username", "password", "card_number", "cvv", "exp_month", "exp_year", "address", "country", "context"]
+        for line in content_text.splitlines():
+            clean = self.sanitize_text(line)
+            if not clean:
+                continue
+            em = self.extract_email(clean)
+            extras = self.extract_additional_fields(clean)
+            
+            if em and em not in ui_emails:
+                ui_emails.append(em)
+                
+            parsed_rows.append([
+                em or "", extras["username"], extras["password"], extras["card_number"],
+                extras["cvv"], extras["exp_month"], extras["exp_year"],
+                extras["address"], extras["country"], clean[:200]
+            ])
+            
+        if not parsed_rows and content_text.strip():
+            raw_headers = ["text"]
+            for line in content_text.splitlines():
+                clean = self.sanitize_text(line)
+                if clean and len(clean) > 2:
+                    parsed_rows.append([clean])
+                    
         return raw_headers, parsed_rows, ui_emails
 
     def parse_html(self, content_text):
@@ -410,6 +440,8 @@ class handler(BaseHTTPRequestHandler):
                     raw_headers, parsed_rows, ui_emails = self.parse_pdf(response.content)
                 elif detected == "js":
                     raw_headers, parsed_rows, ui_emails = self.parse_js(response.content.decode("utf-8", errors="ignore"))
+                elif detected == "txt":
+                    raw_headers, parsed_rows, ui_emails = self.parse_txt(response.content.decode("utf-8", errors="ignore"))
                 else:
                     raw_headers, parsed_rows, ui_emails = self.parse_html(response.content.decode("utf-8", errors="ignore"))
             except Exception as parse_err:
