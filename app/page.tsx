@@ -40,7 +40,10 @@ export default function AdminDashboard() {
   const [loading, setLoading] = useState(false);
   const [progress, setProgress] = useState(0);
   const [result, setResult] = useState<ExtractResult | null>(null);
-  const [status, setStatus] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
+  const [status, setStatus] = useState<{
+    type: 'success' | 'error' | 'info';
+    text: string;
+  } | null>(null);
   const [history, setHistory] = useState<HistoryItem[]>([]);
   const [tab, setTab] = useState<Tab>('emails');
   const [search, setSearch] = useState('');
@@ -64,7 +67,7 @@ export default function AdminDashboard() {
     e.preventDefault();
     setLoading(true);
     setProgress(12);
-    setStatus({ type: 'info', text: 'Fetching target and detecting format…' });
+    setStatus({ type: 'info', text: 'Scanning target · detecting format…' });
     setResult(null);
     setSelected(new Set());
     setTab('emails');
@@ -100,7 +103,7 @@ export default function AdminDashboard() {
       setProgress(100);
       setStatus({
         type: 'success',
-        text: `${(next.count || 0).toLocaleString()} email${next.count === 1 ? '' : 's'} · ${(next.rows || 0).toLocaleString()} rows · format ${next.format || 'unknown'}`,
+        text: `${(next.count || 0).toLocaleString()} email${next.count === 1 ? '' : 's'} · ${(next.rows || 0).toLocaleString()} rows · ${(next.format || 'unknown').toUpperCase()}`,
       });
       if ((next.matches || []).length === 0 && (next.preview || []).length > 0) {
         setTab('table');
@@ -163,7 +166,10 @@ export default function AdminDashboard() {
     const list = exportEmails.length ? exportEmails : emails;
     if (!list.length) return;
     await navigator.clipboard.writeText(list.join('\n'));
-    setStatus({ type: 'success', text: `${list.length.toLocaleString()} addresses copied.` });
+    setStatus({
+      type: 'success',
+      text: `${list.length.toLocaleString()} addresses copied.`,
+    });
   };
 
   const onExport = async (kind: string) => {
@@ -174,7 +180,11 @@ export default function AdminDashboard() {
     const base = `extract-${stamp}`;
 
     try {
-      if (kind === 'txt') downloadText(list.length ? list : rows.map((r) => r.join('\t')), `${base}.txt`);
+      if (kind === 'txt')
+        downloadText(
+          list.length ? list : rows.map((r) => r.join('\t')),
+          `${base}.txt`
+        );
       else if (kind === 'csv') downloadCsv(cols, rows, `${base}.csv`);
       else if (kind === 'json') {
         const objects = rows.map((r) => {
@@ -184,10 +194,17 @@ export default function AdminDashboard() {
           });
           return o;
         });
-        downloadJson({ count: list.length, rows: objects, emails: list }, `${base}.json`);
+        downloadJson(
+          { count: list.length, rows: objects, emails: list },
+          `${base}.json`
+        );
       } else if (kind === 'xlsx') await downloadXlsx(cols, rows, `${base}.xlsx`);
       else if (kind === 'xls') await downloadXls(cols, rows, `${base}.xls`);
-      else if (kind === 'pdf') downloadPdf(list.length ? list : rows.map((r) => r.join(' | ')), `${base}.pdf`);
+      else if (kind === 'pdf')
+        downloadPdf(
+          list.length ? list : rows.map((r) => r.join(' | ')),
+          `${base}.pdf`
+        );
       else if (kind === 'email') {
         if (!list.length) {
           setStatus({ type: 'error', text: 'No emails to send.' });
@@ -197,7 +214,7 @@ export default function AdminDashboard() {
       }
       setStatus({
         type: 'success',
-        text: `Exported ${Math.max(list.length, rows.length).toLocaleString()} items as ${kind.toUpperCase()}.`,
+        text: `Exported ${Math.max(list.length, rows.length).toLocaleString()} as ${kind.toUpperCase()}.`,
       });
     } catch (err: any) {
       setStatus({ type: 'error', text: err.message || 'Export failed' });
@@ -211,11 +228,12 @@ export default function AdminDashboard() {
       <div className="shell">
         <header className="hero">
           <div>
-            <div className="eyebrow">REGEX PARSER PIPELINE</div>
-            <h1>URL intelligence Extractor</h1>
+            <div className="eyebrow">TEXT PARSER · SCANNER</div>
+            <h1>URL Intelligence Extractor</h1>
             <p className="subtitle">
-              Pull emails and structured rows from PDF, HTML, JavaScript, CSV, JSON, Excel, or any webpage.
-              Export large lists as TXT, CSV, XLS, XLSX, PDF, JSON, or seed an email draft.
+              Pull emails and structured rows from PDF, HTML, JavaScript, CSV,
+              JSON, Excel, or any webpage. Export as TXT, CSV, XLS, XLSX, PDF,
+              JSON — or seed an email draft.
             </p>
           </div>
           <div className="privacy">
@@ -230,7 +248,11 @@ export default function AdminDashboard() {
               <h2>Target URL</h2>
               <p>Paste a direct file link or a full webpage address.</p>
             </div>
-            <button type="button" className="small" onClick={() => setShowAdvanced((v) => !v)}>
+            <button
+              type="button"
+              className="small"
+              onClick={() => setShowAdvanced((v) => !v)}
+            >
               {showAdvanced ? 'Hide channels' : 'Telegram / email'}
             </button>
           </div>
@@ -251,22 +273,41 @@ export default function AdminDashboard() {
               <div className="advanced-grid">
                 <label className="field">
                   Telegram bot token
-                  <input type="text" value={botToken} onChange={(e) => setBotToken(e.target.value)} placeholder="Optional" />
+                  <input
+                    type="text"
+                    value={botToken}
+                    onChange={(e) => setBotToken(e.target.value)}
+                    placeholder="Optional"
+                  />
                 </label>
                 <label className="field">
                   Chat ID
-                  <input type="text" value={chatId} onChange={(e) => setChatId(e.target.value)} placeholder="Optional" />
+                  <input
+                    type="text"
+                    value={chatId}
+                    onChange={(e) => setChatId(e.target.value)}
+                    placeholder="Optional"
+                  />
                 </label>
                 <label className="field">
                   Admin report email
-                  <input type="email" value={adminEmail} onChange={(e) => setAdminEmail(e.target.value)} placeholder="Optional" />
+                  <input
+                    type="email"
+                    value={adminEmail}
+                    onChange={(e) => setAdminEmail(e.target.value)}
+                    placeholder="Optional"
+                  />
                 </label>
               </div>
             )}
 
             <div className="button-row">
-              <button type="submit" className="primary" disabled={loading || !url.trim()}>
-                {loading ? 'Extracting…' : 'Run extraction'}
+              <button
+                type="submit"
+                className="primary"
+                disabled={loading || !url.trim()}
+              >
+                {loading ? 'Scanning…' : 'Run extraction'}
               </button>
               <button
                 type="button"
@@ -309,7 +350,9 @@ export default function AdminDashboard() {
           </div>
           <div className="stat">
             <span>Format</span>
-            <strong style={{ fontSize: 16 }}>{(result?.format || '—').toUpperCase()}</strong>
+            <strong style={{ fontSize: 16 }}>
+              {(result?.format || '—').toUpperCase()}
+            </strong>
           </div>
           <div className="stat">
             <span>Selected</span>
@@ -327,13 +370,28 @@ export default function AdminDashboard() {
             />
           </div>
           <div className="button-row" style={{ marginTop: 0 }}>
-            <button type="button" className="small" disabled={!visibleEmails.length} onClick={selectVisible}>
+            <button
+              type="button"
+              className="small"
+              disabled={!visibleEmails.length}
+              onClick={selectVisible}
+            >
               Select visible
             </button>
-            <button type="button" className="small" disabled={!selected.size} onClick={clearSelection}>
+            <button
+              type="button"
+              className="small"
+              disabled={!selected.size}
+              onClick={clearSelection}
+            >
               Deselect
             </button>
-            <button type="button" className="small" disabled={!emails.length} onClick={() => void copyAll()}>
+            <button
+              type="button"
+              className="small"
+              disabled={!emails.length}
+              onClick={() => void copyAll()}
+            >
               Copy all
             </button>
           </div>
@@ -341,24 +399,83 @@ export default function AdminDashboard() {
 
         <section className="export-bar">
           <strong>Export</strong>
-          <button type="button" className="small" disabled={!hasData} onClick={() => void onExport('txt')}>TXT</button>
-          <button type="button" className="small" disabled={!hasData} onClick={() => void onExport('csv')}>CSV</button>
-          <button type="button" className="small" disabled={!hasData} onClick={() => void onExport('xls')}>XLS</button>
-          <button type="button" className="small" disabled={!hasData} onClick={() => void onExport('xlsx')}>XLSX</button>
-          <button type="button" className="small" disabled={!hasData} onClick={() => void onExport('pdf')}>PDF</button>
-          <button type="button" className="small" disabled={!hasData} onClick={() => void onExport('json')}>JSON</button>
-          <button type="button" className="small" disabled={!emails.length} onClick={() => void onExport('email')}>Email draft</button>
+          <button
+            type="button"
+            className="small"
+            disabled={!hasData}
+            onClick={() => void onExport('txt')}
+          >
+            TXT
+          </button>
+          <button
+            type="button"
+            className="small"
+            disabled={!hasData}
+            onClick={() => void onExport('csv')}
+          >
+            CSV
+          </button>
+          <button
+            type="button"
+            className="small"
+            disabled={!hasData}
+            onClick={() => void onExport('xls')}
+          >
+            XLS
+          </button>
+          <button
+            type="button"
+            className="small"
+            disabled={!hasData}
+            onClick={() => void onExport('xlsx')}
+          >
+            XLSX
+          </button>
+          <button
+            type="button"
+            className="small"
+            disabled={!hasData}
+            onClick={() => void onExport('pdf')}
+          >
+            PDF
+          </button>
+          <button
+            type="button"
+            className="small"
+            disabled={!hasData}
+            onClick={() => void onExport('json')}
+          >
+            JSON
+          </button>
+          <button
+            type="button"
+            className="small"
+            disabled={!emails.length}
+            onClick={() => void onExport('email')}
+          >
+            Email draft
+          </button>
           <span style={{ color: 'var(--muted)', fontSize: 12, marginLeft: 4 }}>
-            {selected.size > 0 ? `Using ${selected.size.toLocaleString()} selected` : 'Using full extract'}
+            {selected.size > 0
+              ? `Using ${selected.size.toLocaleString()} selected`
+              : 'Using full extract'}
           </span>
         </section>
 
         <section className="results">
           <div className="tabs">
-            <button type="button" className={tab === 'emails' ? 'tab active' : 'tab'} onClick={() => setTab('emails')}>
+            <button
+              type="button"
+              className={tab === 'emails' ? 'tab active' : 'tab'}
+              onClick={() => setTab('emails')}
+            >
               Emails ({emails.length.toLocaleString()})
             </button>
-            <button type="button" className={tab === 'table' ? 'tab active' : 'tab'} onClick={() => setTab('table')}>
+            <button
+              type="button"
+              className={tab === 'table' ? 'tab active' : 'tab'}
+              onClick={() => setTab('table')}
+            >
               Data table ({tableRows.length.toLocaleString()})
             </button>
           </div>
@@ -367,7 +484,9 @@ export default function AdminDashboard() {
             <div>
               <span>Showing</span>
               <strong>
-                {tab === 'emails' ? visibleEmails.length.toLocaleString() : tableRows.length.toLocaleString()}
+                {tab === 'emails'
+                  ? visibleEmails.length.toLocaleString()
+                  : tableRows.length.toLocaleString()}
               </strong>
             </div>
             <span>{result?.target ? result.target : 'No run yet'}</span>
@@ -380,7 +499,11 @@ export default function AdminDashboard() {
               ) : (
                 visibleEmails.map((email) => (
                   <label className="email-item" key={email}>
-                    <input type="checkbox" checked={selected.has(email)} onChange={() => toggleEmail(email)} />
+                    <input
+                      type="checkbox"
+                      checked={selected.has(email)}
+                      onChange={() => toggleEmail(email)}
+                    />
                     <span>{email}</span>
                     <em>{email.split('@')[1] || ''}</em>
                     <button
@@ -419,7 +542,9 @@ export default function AdminDashboard() {
                       <tr key={ri}>
                         <td>{ri + 1}</td>
                         {row.map((cell, ci) => (
-                          <td key={ci} title={String(cell ?? '')}>{String(cell ?? '')}</td>
+                          <td key={ci} title={String(cell ?? '')}>
+                            {String(cell ?? '')}
+                          </td>
                         ))}
                       </tr>
                     ))}
@@ -448,7 +573,10 @@ export default function AdminDashboard() {
                       className="small"
                       onClick={() => {
                         setUrl(h.target_url);
-                        setStatus({ type: 'info', text: 'URL loaded from history.' });
+                        setStatus({
+                          type: 'info',
+                          text: 'URL loaded from history.',
+                        });
                       }}
                     >
                       Reuse

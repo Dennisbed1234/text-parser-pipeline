@@ -1,9 +1,9 @@
 import './globals.css';
 
 export const metadata = {
-  title: 'URL intelligence Extractor',
+  title: 'Text Parser · Extract & Export',
   description:
-    'Extract emails and rows from PDF, HTML, JS, CSV, JSON, Excel and webpages. Bulk export TXT CSV XLS XLSX PDF JSON.',
+    'Futuristic URL intelligence extractor — emails & rows from PDF, HTML, JS, CSV, JSON, Excel, web. Bulk export TXT CSV XLS XLSX PDF JSON.',
 };
 
 export default function RootLayout({
