@@ -26,9 +26,11 @@ interface ExtractResult {
   rows?: number;
   headers?: string[];
   preview?: string[][];
+  fullText?: string;
+  contentLines?: string[];
 }
 
-type Tab = 'emails' | 'table';
+type Tab = 'emails' | 'table' | 'content';
 
 export default function AdminDashboard() {
   const [url, setUrl] = useState('');
@@ -90,24 +92,44 @@ export default function AdminDashboard() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Extraction failed');
 
+      const emails: string[] = data.matches || data.emails || [];
+      const previewRows: string[][] = data.preview || data.rows || [];
+      const rowCount =
+        typeof data.row_count === 'number'
+          ? data.row_count
+          : Array.isArray(data.rows)
+            ? data.rows.length
+            : previewRows.length;
+      const contentLines: string[] =
+        data.content_lines ||
+        (previewRows.length && (data.headers?.[0] === 'line' || data.headers?.[0] === 'text')
+          ? previewRows.map((r: string[]) => String(r[0] ?? '')).filter(Boolean)
+          : []);
+
       const next: ExtractResult = {
-        target: data.target,
-        matches: data.matches || [],
-        count: data.count || 0,
-        format: data.format,
-        rows: data.rows,
+        target: data.target || url,
+        matches: emails,
+        count: data.count ?? data.email_count ?? emails.length,
+        format: data.format || data.detected_format,
+        rows: rowCount,
         headers: data.headers || ['email'],
-        preview: data.preview || [],
+        preview: previewRows,
+        fullText: data.full_text || '',
+        contentLines,
       };
       setResult(next);
       setProgress(100);
+
+      const fmt = (next.format || 'unknown').toUpperCase();
       setStatus({
         type: 'success',
-        text: `${(next.count || 0).toLocaleString()} email${next.count === 1 ? '' : 's'} · ${(next.rows || 0).toLocaleString()} rows · ${(next.format || 'unknown').toUpperCase()}`,
+        text: `${(next.count || 0).toLocaleString()} email${next.count === 1 ? '' : 's'} · ${(next.rows || 0).toLocaleString()} rows · ${fmt}`,
       });
-      if ((next.matches || []).length === 0 && (next.preview || []).length > 0) {
-        setTab('table');
+
+      if (emails.length === 0 && (contentLines.length > 0 || previewRows.length > 0)) {
+        setTab(contentLines.length ? 'content' : 'table');
       }
+
       fetchHistory();
     } catch (err: any) {
       setStatus({ type: 'error', text: err.message || 'Extraction failed' });
@@ -124,12 +146,20 @@ export default function AdminDashboard() {
     result?.preview && result.preview.length
       ? result.preview
       : emails.map((e) => [e]);
+  const contentLines = result?.contentLines || [];
+  const fullText = result?.fullText || '';
 
   const visibleEmails = useMemo(() => {
     const q = search.trim().toLowerCase();
     if (!q) return emails;
     return emails.filter((e) => e.toLowerCase().includes(q));
   }, [emails, search]);
+
+  const visibleLines = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return contentLines;
+    return contentLines.filter((l) => l.toLowerCase().includes(q));
+  }, [contentLines, search]);
 
   const exportRows = useMemo(() => {
     if (selected.size > 0) {
@@ -163,6 +193,19 @@ export default function AdminDashboard() {
   const clearSelection = () => setSelected(new Set());
 
   const copyAll = async () => {
+    if (fullText.trim()) {
+      await navigator.clipboard.writeText(fullText);
+      setStatus({ type: 'success', text: 'Full file content copied.' });
+      return;
+    }
+    if (contentLines.length) {
+      await navigator.clipboard.writeText(contentLines.join('\n'));
+      setStatus({
+        type: 'success',
+        text: `${contentLines.length.toLocaleString()} lines copied.`,
+      });
+      return;
+    }
     const list = exportEmails.length ? exportEmails : emails;
     if (!list.length) return;
     await navigator.clipboard.writeText(list.join('\n'));
@@ -180,12 +223,18 @@ export default function AdminDashboard() {
     const base = `extract-${stamp}`;
 
     try {
-      if (kind === 'txt')
-        downloadText(
-          list.length ? list : rows.map((r) => r.join('\t')),
-          `${base}.txt`
-        );
-      else if (kind === 'csv') downloadCsv(cols, rows, `${base}.csv`);
+      if (kind === 'txt') {
+        if (fullText.trim()) {
+          downloadText(fullText.split(/\r?\n/), `${base}.txt`);
+        } else if (contentLines.length) {
+          downloadText(contentLines, `${base}.txt`);
+        } else {
+          downloadText(
+            list.length ? list : rows.map((r) => r.join('\t')),
+            `${base}.txt`
+          );
+        }
+      } else if (kind === 'csv') downloadCsv(cols, rows, `${base}.csv`);
       else if (kind === 'json') {
         const objects = rows.map((r) => {
           const o: Record<string, string> = {};
@@ -195,14 +244,26 @@ export default function AdminDashboard() {
           return o;
         });
         downloadJson(
-          { count: list.length, rows: objects, emails: list },
+          {
+            count: list.length,
+            rows: objects,
+            emails: list,
+            full_text: fullText || undefined,
+            content_lines: contentLines.length ? contentLines : undefined,
+          },
           `${base}.json`
         );
       } else if (kind === 'xlsx') await downloadXlsx(cols, rows, `${base}.xlsx`);
       else if (kind === 'xls') await downloadXls(cols, rows, `${base}.xls`);
       else if (kind === 'pdf')
         downloadPdf(
-          list.length ? list : rows.map((r) => r.join(' | ')),
+          fullText.trim()
+            ? fullText.split(/\r?\n/).slice(0, 5000)
+            : contentLines.length
+              ? contentLines.slice(0, 5000)
+              : list.length
+                ? list
+                : rows.map((r) => r.join(' | ')),
           `${base}.pdf`
         );
       else if (kind === 'email') {
@@ -214,14 +275,15 @@ export default function AdminDashboard() {
       }
       setStatus({
         type: 'success',
-        text: `Exported ${Math.max(list.length, rows.length).toLocaleString()} as ${kind.toUpperCase()}.`,
+        text: `Exported ${Math.max(list.length, rows.length, contentLines.length).toLocaleString()} as ${kind.toUpperCase()}.`,
       });
     } catch (err: any) {
       setStatus({ type: 'error', text: err.message || 'Export failed' });
     }
   };
 
-  const hasData = emails.length > 0 || tableRows.length > 0;
+  const hasData =
+    emails.length > 0 || tableRows.length > 0 || contentLines.length > 0 || !!fullText.trim();
 
   return (
     <main className="page">
@@ -231,9 +293,9 @@ export default function AdminDashboard() {
             <div className="eyebrow">TEXT PARSER · SCANNER</div>
             <h1>URL Intelligence Extractor</h1>
             <p className="subtitle">
-              Pull emails and structured rows from PDF, HTML, JavaScript, CSV,
-              JSON, Excel, or any webpage. Export as TXT, CSV, XLS, XLSX, PDF,
-              JSON — or seed an email draft.
+              Pull full content, emails, and structured rows from PDF, HTML,
+              JavaScript, TXT, TEXT, MD, CSV, JSON, Excel, or any webpage. Export
+              as TXT, CSV, XLS, XLSX, PDF, JSON — or seed an email draft.
             </p>
           </div>
           <div className="privacy">
@@ -246,7 +308,7 @@ export default function AdminDashboard() {
           <div className="section-heading">
             <div>
               <h2>Target URL</h2>
-              <p>Paste a direct file link or a full webpage address.</p>
+              <p>Paste a direct file link (.txt .text .md) or a full webpage address.</p>
             </div>
             <button
               type="button"
@@ -264,7 +326,7 @@ export default function AdminDashboard() {
                 type="url"
                 value={url}
                 onChange={(e) => setUrl(e.target.value)}
-                placeholder="https://example.com/report.pdf"
+                placeholder="https://example.com/data.txt"
                 required
               />
             </label>
@@ -345,8 +407,10 @@ export default function AdminDashboard() {
             <strong>{emails.length.toLocaleString()}</strong>
           </div>
           <div className="stat">
-            <span>Rows</span>
-            <strong>{(result?.rows ?? tableRows.length).toLocaleString()}</strong>
+            <span>Rows / lines</span>
+            <strong>
+              {(result?.rows ?? Math.max(tableRows.length, contentLines.length)).toLocaleString()}
+            </strong>
           </div>
           <div className="stat">
             <span>Format</span>
@@ -366,117 +430,44 @@ export default function AdminDashboard() {
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search emails…"
+              placeholder="Search emails or lines…"
             />
           </div>
           <div className="button-row" style={{ marginTop: 0 }}>
-            <button
-              type="button"
-              className="small"
-              disabled={!visibleEmails.length}
-              onClick={selectVisible}
-            >
+            <button type="button" className="small" disabled={!visibleEmails.length} onClick={selectVisible}>
               Select visible
             </button>
-            <button
-              type="button"
-              className="small"
-              disabled={!selected.size}
-              onClick={clearSelection}
-            >
+            <button type="button" className="small" disabled={!selected.size} onClick={clearSelection}>
               Deselect
             </button>
-            <button
-              type="button"
-              className="small"
-              disabled={!emails.length}
-              onClick={() => void copyAll()}
-            >
-              Copy all
+            <button type="button" className="small" disabled={!hasData} onClick={() => void copyAll()}>
+              Copy all content
             </button>
           </div>
         </section>
 
         <section className="export-bar">
           <strong>Export</strong>
-          <button
-            type="button"
-            className="small"
-            disabled={!hasData}
-            onClick={() => void onExport('txt')}
-          >
-            TXT
-          </button>
-          <button
-            type="button"
-            className="small"
-            disabled={!hasData}
-            onClick={() => void onExport('csv')}
-          >
-            CSV
-          </button>
-          <button
-            type="button"
-            className="small"
-            disabled={!hasData}
-            onClick={() => void onExport('xls')}
-          >
-            XLS
-          </button>
-          <button
-            type="button"
-            className="small"
-            disabled={!hasData}
-            onClick={() => void onExport('xlsx')}
-          >
-            XLSX
-          </button>
-          <button
-            type="button"
-            className="small"
-            disabled={!hasData}
-            onClick={() => void onExport('pdf')}
-          >
-            PDF
-          </button>
-          <button
-            type="button"
-            className="small"
-            disabled={!hasData}
-            onClick={() => void onExport('json')}
-          >
-            JSON
-          </button>
-          <button
-            type="button"
-            className="small"
-            disabled={!emails.length}
-            onClick={() => void onExport('email')}
-          >
+          {['txt', 'csv', 'xls', 'xlsx', 'pdf', 'json'].map((k) => (
+            <button key={k} type="button" className="small" disabled={!hasData} onClick={() => void onExport(k)}>
+              {k.toUpperCase()}
+            </button>
+          ))}
+          <button type="button" className="small" disabled={!emails.length} onClick={() => void onExport('email')}>
             Email draft
           </button>
-          <span style={{ color: 'var(--muted)', fontSize: 12, marginLeft: 4 }}>
-            {selected.size > 0
-              ? `Using ${selected.size.toLocaleString()} selected`
-              : 'Using full extract'}
-          </span>
         </section>
 
         <section className="results">
           <div className="tabs">
-            <button
-              type="button"
-              className={tab === 'emails' ? 'tab active' : 'tab'}
-              onClick={() => setTab('emails')}
-            >
+            <button type="button" className={tab === 'emails' ? 'tab active' : 'tab'} onClick={() => setTab('emails')}>
               Emails ({emails.length.toLocaleString()})
             </button>
-            <button
-              type="button"
-              className={tab === 'table' ? 'tab active' : 'tab'}
-              onClick={() => setTab('table')}
-            >
+            <button type="button" className={tab === 'table' ? 'tab active' : 'tab'} onClick={() => setTab('table')}>
               Data table ({tableRows.length.toLocaleString()})
+            </button>
+            <button type="button" className={tab === 'content' ? 'tab active' : 'tab'} onClick={() => setTab('content')}>
+              Full content ({contentLines.length.toLocaleString() || (fullText ? 'file' : '0')})
             </button>
           </div>
 
@@ -486,7 +477,9 @@ export default function AdminDashboard() {
               <strong>
                 {tab === 'emails'
                   ? visibleEmails.length.toLocaleString()
-                  : tableRows.length.toLocaleString()}
+                  : tab === 'content'
+                    ? visibleLines.length.toLocaleString()
+                    : tableRows.length.toLocaleString()}
               </strong>
             </div>
             <span>{result?.target ? result.target : 'No run yet'}</span>
@@ -495,15 +488,13 @@ export default function AdminDashboard() {
           {tab === 'emails' && (
             <div className="email-list">
               {visibleEmails.length === 0 ? (
-                <div className="empty-results">No email addresses found.</div>
+                <div className="empty-results">
+                  No email addresses found. Open Full content or Data table for the rest of the file.
+                </div>
               ) : (
                 visibleEmails.map((email) => (
                   <label className="email-item" key={email}>
-                    <input
-                      type="checkbox"
-                      checked={selected.has(email)}
-                      onChange={() => toggleEmail(email)}
-                    />
+                    <input type="checkbox" checked={selected.has(email)} onChange={() => toggleEmail(email)} />
                     <span>{email}</span>
                     <em>{email.split('@')[1] || ''}</em>
                     <button
@@ -535,6 +526,7 @@ export default function AdminDashboard() {
                       {headers.map((h, i) => (
                         <th key={i}>{h || `col_${i}`}</th>
                       ))}
+                      <th></th>
                     </tr>
                   </thead>
                   <tbody>
@@ -546,10 +538,64 @@ export default function AdminDashboard() {
                             {String(cell ?? '')}
                           </td>
                         ))}
+                        <td>
+                          <button
+                            type="button"
+                            className="small"
+                            onClick={async () => {
+                              await navigator.clipboard.writeText(row.map((c) => String(c ?? '')).join('\t'));
+                              setStatus({ type: 'success', text: 'Row copied.' });
+                            }}
+                          >
+                            Copy
+                          </button>
+                        </td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
+              )}
+            </div>
+          )}
+
+          {tab === 'content' && (
+            <div className="email-list">
+              {!contentLines.length && !fullText.trim() ? (
+                <div className="empty-results">No plain-text content returned.</div>
+              ) : (
+                <>
+                  <div style={{ marginBottom: 10 }}>
+                    <button
+                      type="button"
+                      className="small"
+                      onClick={async () => {
+                        const body = fullText.trim() || contentLines.join('\n');
+                        await navigator.clipboard.writeText(body);
+                        setStatus({ type: 'success', text: 'Full content copied.' });
+                      }}
+                    >
+                      Copy entire file
+                    </button>
+                  </div>
+                  {(visibleLines.length ? visibleLines : fullText.split(/\r?\n/).filter(Boolean)).map(
+                    (line, i) => (
+                      <label className="email-item" key={`${i}-${line.slice(0, 24)}`}>
+                        <span style={{ flex: 1, wordBreak: 'break-all' }}>{line}</span>
+                        <button
+                          type="button"
+                          className="small"
+                          onClick={async (ev) => {
+                            ev.preventDefault();
+                            await navigator.clipboard.writeText(line);
+                            setStatus({ type: 'success', text: 'Line copied.' });
+                          }}
+                        >
+                          Copy
+                        </button>
+                      </label>
+                    )
+                  )}
+                </>
               )}
             </div>
           )}
@@ -573,10 +619,7 @@ export default function AdminDashboard() {
                       className="small"
                       onClick={() => {
                         setUrl(h.target_url);
-                        setStatus({
-                          type: 'info',
-                          text: 'URL loaded from history.',
-                        });
+                        setStatus({ type: 'info', text: 'URL loaded from history.' });
                       }}
                     >
                       Reuse
@@ -590,7 +633,7 @@ export default function AdminDashboard() {
 
         <footer>
           <span>Text Parser Pipeline</span>
-          <span>PDF · HTML · JS · CSV · JSON · XLSX · WEB</span>
+          <span>PDF · HTML · JS · TXT · TEXT · MD · CSV · JSON · XLSX · WEB</span>
         </footer>
       </div>
     </main>
