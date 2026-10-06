@@ -1,4 +1,4 @@
-/* Text Parser Pipeline — Amber Plasma (distinct from SMTP green / LeadBot purple) */
+/* Text Parser Pipeline — Amber Plasma */
 :root {
   color-scheme: dark;
   --bg0: #0a0604;
@@ -41,7 +41,7 @@ button:disabled { cursor: not-allowed; opacity: 0.45; }
 }
 
 .shell {
-  width: min(1120px, 100%);
+  width: min(1480px, 100%);
   margin: 0 auto;
 }
 
@@ -78,7 +78,7 @@ h1 {
 }
 
 .subtitle {
-  max-width: 640px;
+  max-width: 720px;
   color: var(--muted);
   line-height: 1.65;
   margin: 14px 0 0;
@@ -396,36 +396,76 @@ input::placeholder { color: #9a6b3f; }
   color: var(--muted);
 }
 
+/* Wide spreadsheet-style table */
 .table-wrap {
-  max-height: 480px;
+  max-height: min(72vh, 720px);
   overflow: auto;
   border-top: 1px solid var(--border);
+  -webkit-overflow-scrolling: touch;
 }
 
 .data-table {
-  width: 100%;
-  border-collapse: collapse;
+  width: max-content;
+  min-width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
   font-size: 13px;
+  table-layout: auto;
 }
 
 .data-table th {
   position: sticky;
   top: 0;
-  background: #1a1008;
+  z-index: 2;
+  background: #1f140c;
   text-align: left;
-  padding: 10px 14px;
+  padding: 12px 18px;
   color: var(--gold);
   border-bottom: 1px solid var(--border);
+  border-right: 1px solid rgba(251, 146, 60, 0.12);
   white-space: nowrap;
+  min-width: 140px;
+  max-width: none;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.data-table th:first-child,
+.data-table td:first-child {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: #1a1008;
+  min-width: 56px;
+  max-width: 56px;
+  text-align: center;
+  color: var(--muted);
+  border-right: 1px solid var(--border);
+}
+
+.data-table th:first-child {
+  z-index: 3;
+  background: #1f140c;
 }
 
 .data-table td {
-  padding: 9px 14px;
-  border-bottom: 1px solid rgba(251, 146, 60, 0.08);
-  max-width: 240px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  padding: 12px 18px;
+  border-bottom: 1px solid rgba(251, 146, 60, 0.1);
+  border-right: 1px solid rgba(251, 146, 60, 0.08);
+  min-width: 160px;
+  max-width: 420px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  vertical-align: top;
+  line-height: 1.45;
+}
+
+.data-table tr:hover td {
+  background: rgba(249, 115, 22, 0.07);
+}
+
+.data-table tr:hover td:first-child {
+  background: #22160c;
 }
 
 .tabs {
@@ -433,6 +473,7 @@ input::placeholder { color: #9a6b3f; }
   gap: 0;
   border-bottom: 1px solid var(--border);
   padding: 0 8px;
+  overflow-x: auto;
 }
 
 .tab {
@@ -443,6 +484,7 @@ input::placeholder { color: #9a6b3f; }
   border-bottom: 2px solid transparent;
   margin-bottom: -1px;
   font-weight: 600;
+  white-space: nowrap;
 }
 
 .tab.active {
@@ -497,4 +539,5 @@ footer {
   .toolbar { flex-direction: column; align-items: stretch; }
   .hero { flex-direction: column; }
   .privacy { align-self: flex-start; }
+  .data-table td { min-width: 120px; max-width: 280px; }
 }
