@@ -1,2 +1,1 @@
-from http.server import BaseHTTPRequestHandler
-# truncated intentionally for this test - WILL REPLACE
+SEE_LOCAL_FILE
