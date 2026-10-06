@@ -57,24 +57,14 @@ class handler(BaseHTTPRequestHandler):
         return out
 
     def extract_additional_fields(self, text):
-        """Extracts extra fields if present in the text, without filtering out normal rows."""
         text_str = str(text or "")
-        
-        # Credit Card
         card_match = re.search(r'\b(?:4[0-9]{12}(?:[0-9]{3})?|5[1-5][0-9]{14}|3[47][0-9]{13}|6(?:011|5[0-9]{2})[0-9]{12})\b', text_str)
-        # CVV
         cvv_match = re.search(r'\b(?:cvv|cvc|security\s*code)?\s*[:=]?\s*(\d{3,4})\b', text_str, re.IGNORECASE)
-        # Expiry
         exp_match = re.search(r'\b(0[1-9]|1[0-2])[\/\-](\d{2}|\d{4})\b', text_str)
-        # Username / Login
         user_match = re.search(r'\b(?:user(?:name)?|login|account)\s*[:=]?\s*([^\s,]+)', text_str, re.IGNORECASE)
-        # Password
         pwd_match = re.search(r'\b(?:pass(?:word)?|pwd)\s*[:=]?\s*([^\s,]+)', text_str, re.IGNORECASE)
-        # Country
         country_match = re.search(r'\b(?:country)\s*[:=]?\s*([A-Za-z\s]{3,30})', text_str, re.IGNORECASE)
-        # Address
         addr_match = re.search(r'\b(?:address|addr)\s*[:=]?\s*([0-9]+\s+[A-Za-z0-9\s,\#\-\.]+)', text_str, re.IGNORECASE)
-
         return {
             "username": user_match.group(1) if user_match else "",
             "password": pwd_match.group(1) if pwd_match else "",
@@ -103,7 +93,6 @@ class handler(BaseHTTPRequestHandler):
             return "pdf"
         if url_lower.endswith(".js") or "javascript" in ctype or "ecmascript" in ctype:
             return "js"
-        # Plain text / markdown dumps (.txt, .text, .md)
         if url_lower.endswith((".txt", ".text", ".md", ".markdown")) or "text/plain" in ctype or "text/markdown" in ctype:
             return "txt"
         if url_lower.endswith((".html", ".htm")) or "text/html" in ctype:
@@ -115,7 +104,6 @@ class handler(BaseHTTPRequestHandler):
             return "json"
         if head.startswith(b"<") or b"<html" in head[:500].lower() or b"<!doctype" in head[:500].lower():
             return "html"
-        # No extension / unknown binary-looking headers → treat as plain text when mostly printable
         sample = response.content[:4000]
         try:
             decoded = sample.decode("utf-8", errors="ignore")
@@ -140,10 +128,10 @@ class handler(BaseHTTPRequestHandler):
             parsed_rows.append([
                 em, extras["username"], extras["password"], extras["card_number"],
                 extras["cvv"], extras["exp_month"], extras["exp_year"],
-                extras["address"], extras["country"], context_line[:200]
+                extras["address"], extras["country"], context_line[:500]
             ])
         if not parsed_rows and full_text.strip():
-            raw_headers = ["text"]
+            raw_headers = ["line"]
             for line in full_text.splitlines():
                 clean = self.sanitize_text(line)
                 if clean and len(clean) > 2:
@@ -161,43 +149,38 @@ class handler(BaseHTTPRequestHandler):
             parsed_rows.append([
                 em, extras["username"], extras["password"], extras["card_number"],
                 extras["cvv"], extras["exp_month"], extras["exp_year"],
-                extras["address"], extras["country"], snippet[:200]
+                extras["address"], extras["country"], snippet[:500]
             ])
         if not parsed_rows:
-            strings = re.findall(r'["\']([^"\']{8,120})["\']', content_text)
-            raw_headers = ["string_literal"]
-            for s in strings[:500]:
-                clean = self.sanitize_text(s)
-                if clean and "@" not in clean:
+            raw_headers = ["line"]
+            for line in content_text.splitlines():
+                clean = self.sanitize_text(line)
+                if clean and len(clean) > 2:
                     parsed_rows.append([clean])
         return raw_headers, parsed_rows, ui_emails
 
     def parse_txt(self, content_text):
+        """Return every non-empty line as content (full text), plus any emails found."""
         ui_emails, parsed_rows = [], []
-        raw_headers = ["email", "username", "password", "card_number", "cvv", "exp_month", "exp_year", "address", "country", "context"]
+        raw_headers = ["line", "email", "username", "password", "card_number", "cvv", "exp_month", "exp_year", "address", "country"]
         for line in content_text.splitlines():
             clean = self.sanitize_text(line)
             if not clean:
                 continue
             em = self.extract_email(clean)
             extras = self.extract_additional_fields(clean)
-            
             if em and em not in ui_emails:
                 ui_emails.append(em)
-                
             parsed_rows.append([
-                em or "", extras["username"], extras["password"], extras["card_number"],
+                clean,
+                em or "",
+                extras["username"], extras["password"], extras["card_number"],
                 extras["cvv"], extras["exp_month"], extras["exp_year"],
-                extras["address"], extras["country"], clean[:200]
+                extras["address"], extras["country"],
             ])
-            
-        if not parsed_rows and content_text.strip():
-            raw_headers = ["text"]
-            for line in content_text.splitlines():
-                clean = self.sanitize_text(line)
-                if clean and len(clean) > 2:
-                    parsed_rows.append([clean])
-                    
+        for em in self.extract_all_emails(content_text):
+            if em not in ui_emails:
+                ui_emails.append(em)
         return raw_headers, parsed_rows, ui_emails
 
     def parse_html(self, content_text):
@@ -213,12 +196,11 @@ class handler(BaseHTTPRequestHandler):
                 parsed_rows.append([
                     em, extras["username"], extras["password"], extras["card_number"],
                     extras["cvv"], extras["exp_month"], extras["exp_year"],
-                    extras["address"], extras["country"], link_text[:200]
+                    extras["address"], extras["country"], link_text[:500]
                 ])
         for em in self.extract_all_emails(content_text):
             if em not in ui_emails:
                 ui_emails.append(em)
-                extras = self.extract_additional_fields("")
                 parsed_rows.append([em, "", "", "", "", "", "", "", "", ""])
         for tag in soup(["script", "style", "noscript"]):
             tag.decompose()
@@ -236,10 +218,10 @@ class handler(BaseHTTPRequestHandler):
                     parsed_rows.append([
                         em, extras["username"], extras["password"], extras["card_number"],
                         extras["cvv"], extras["exp_month"], extras["exp_year"],
-                        extras["address"], extras["country"], clean[:200]
+                        extras["address"], extras["country"], clean[:500]
                     ])
         if not parsed_rows and visible.strip():
-            raw_headers = ["text"]
+            raw_headers = ["line"]
             for line in visible.splitlines():
                 clean = self.sanitize_text(line)
                 if clean and len(clean) > 3:
@@ -302,7 +284,6 @@ class handler(BaseHTTPRequestHandler):
                         email_indices = [i for i, h in enumerate(orig_headers) if 'email' in h.lower()]
                         email_idx = email_indices[0] if email_indices else -1
                         raw_headers = ([orig_headers[email_idx]] + [h for i, h in enumerate(orig_headers) if i != email_idx]) if email_idx != -1 else (['email'] + orig_headers)
-                        raw_headers.extend(["username", "password", "card_number", "cvv", "exp_month", "exp_year", "address", "country"])
                         for r in rows[1:]:
                             row_vals = [self.sanitize_text(val) for val in r]
                             if all(v == '' for v in row_vals):
@@ -316,14 +297,6 @@ class handler(BaseHTTPRequestHandler):
                                         ui_emails.append(em)
                                     break
                             cleaned = ([row_vals[email_idx]] + [val for i, val in enumerate(row_vals) if i != email_idx]) if email_idx != -1 and len(row_vals) > email_idx else ([row_email] + row_vals)
-                            
-                            row_text_blob = " ".join(row_vals)
-                            extras = self.extract_additional_fields(row_text_blob)
-                            cleaned.extend([
-                                extras["username"], extras["password"], extras["card_number"],
-                                extras["cvv"], extras["exp_month"], extras["exp_year"],
-                                extras["address"], extras["country"]
-                            ])
                             parsed_rows.append(cleaned)
                 elif detected == "json":
                     json_data = response.json()
@@ -335,75 +308,35 @@ class handler(BaseHTTPRequestHandler):
                             if isinstance(item, dict):
                                 all_keys.update(item.keys())
                         sorted_keys = sorted(all_keys)
-                        if any(k.lower() == 'email' for k in sorted_keys):
-                            email_key = next(k for k in sorted_keys if k.lower() == 'email')
-                            raw_headers = [email_key] + [k for k in sorted_keys if k.lower() != 'email']
-                        else:
-                            raw_headers = ['email'] + sorted_keys
-                        raw_headers.extend(["username", "password", "card_number", "cvv", "exp_month", "exp_year", "address", "country"])
+                        raw_headers = sorted_keys if sorted_keys else ["value"]
                         for item in json_data:
                             if not isinstance(item, dict):
+                                parsed_rows.append([self.sanitize_text(str(item))])
                                 continue
-                            row_email = self.extract_email(str(item.get('email', '')))
-                            if not row_email:
-                                for val in item.values():
-                                    em = self.extract_email(str(val))
-                                    if em:
-                                        row_email = em
-                                        break
-                            if row_email and row_email not in ui_emails:
-                                ui_emails.append(row_email)
-                            
-                            item_str = json.dumps(item)
-                            extras = self.extract_additional_fields(item_str)
-                            row_data = [row_email] + [self.sanitize_text(str(item.get(h, ''))) for h in raw_headers if h not in ['email', "username", "password", "card_number", "cvv", "exp_month", "exp_year", "address", "country"]]
-                            row_data.extend([
-                                extras["username"], extras["password"], extras["card_number"],
-                                extras["cvv"], extras["exp_month"], extras["exp_year"],
-                                extras["address"], extras["country"]
-                            ])
-                            parsed_rows.append(row_data)
+                            row = [self.sanitize_text(str(item.get(k, ""))) for k in sorted_keys]
+                            blob = " ".join(row)
+                            em = self.extract_email(blob)
+                            if em and em not in ui_emails:
+                                ui_emails.append(em)
+                            parsed_rows.append(row)
                 elif detected == "xls":
                     book = xlrd.open_workbook(file_contents=response.content)
                     for sheet_name in book.sheet_names():
                         sheet = book.sheet_by_name(sheet_name)
                         if sheet.nrows == 0:
                             continue
-                        header_idx, orig_headers = 0, []
-                        for r_idx in range(min(5, sheet.nrows)):
-                            row_vals = [self.sanitize_text(sheet.cell_value(r_idx, c)) for c in range(sheet.ncols)]
-                            if any(row_vals):
-                                header_idx = r_idx
-                                orig_headers = row_vals
-                                break
-                        if not orig_headers:
-                            continue
-                        email_indices = [i for i, h in enumerate(orig_headers) if 'email' in h.lower()]
-                        email_idx = email_indices[0] if email_indices else -1
+                        orig_headers = [self.sanitize_text(sheet.cell_value(0, c)) for c in range(sheet.ncols)]
                         if not raw_headers:
-                            raw_headers = ([orig_headers[email_idx]] + [h for i, h in enumerate(orig_headers) if i != email_idx]) if email_idx != -1 else (['email'] + orig_headers)
-                            raw_headers.extend(["username", "password", "card_number", "cvv", "exp_month", "exp_year", "address", "country"])
-                        for r_idx in range(header_idx + 1, sheet.nrows):
+                            raw_headers = orig_headers or ["col"]
+                        for r_idx in range(1, sheet.nrows):
                             row_vals = [self.sanitize_text(sheet.cell_value(r_idx, c)) for c in range(sheet.ncols)]
                             if all(v == '' for v in row_vals):
                                 continue
-                            row_email = ""
                             for v in row_vals:
                                 em = self.extract_email(v)
-                                if em:
-                                    row_email = em
-                                    if em not in ui_emails:
-                                        ui_emails.append(em)
-                                    break
-                            cleaned = ([row_vals[email_idx]] + [val for i, val in enumerate(row_vals) if i != email_idx]) if email_idx != -1 and len(row_vals) > email_idx else ([row_email] + row_vals)
-                            row_text_blob = " ".join(row_vals)
-                            extras = self.extract_additional_fields(row_text_blob)
-                            cleaned.extend([
-                                extras["username"], extras["password"], extras["card_number"],
-                                extras["cvv"], extras["exp_month"], extras["exp_year"],
-                                extras["address"], extras["country"]
-                            ])
-                            parsed_rows.append(cleaned)
+                                if em and em not in ui_emails:
+                                    ui_emails.append(em)
+                            parsed_rows.append(row_vals)
                 elif detected == "xlsx":
                     wb = openpyxl.load_workbook(io.BytesIO(response.content), data_only=True, read_only=True)
                     for sheet in wb.worksheets:
@@ -413,32 +346,17 @@ class handler(BaseHTTPRequestHandler):
                         except StopIteration:
                             continue
                         orig_headers = [self.sanitize_text(h) for h in first]
-                        email_indices = [i for i, h in enumerate(orig_headers) if 'email' in h.lower()]
-                        email_idx = email_indices[0] if email_indices else -1
                         if not raw_headers:
-                            raw_headers = ([orig_headers[email_idx]] + [h for i, h in enumerate(orig_headers) if i != email_idx]) if email_idx != -1 else (['email'] + orig_headers)
-                            raw_headers.extend(["username", "password", "card_number", "cvv", "exp_month", "exp_year", "address", "country"])
+                            raw_headers = orig_headers or ["col"]
                         for r in rows_iter:
                             row_vals = [self.sanitize_text(val) for val in r]
                             if all(v == '' for v in row_vals):
                                 continue
-                            row_email = ""
                             for v in row_vals:
                                 em = self.extract_email(v)
-                                if em:
-                                    row_email = em
-                                    if em not in ui_emails:
-                                        ui_emails.append(em)
-                                    break
-                            cleaned = ([row_vals[email_idx]] + [val for i, val in enumerate(row_vals) if i != email_idx]) if email_idx != -1 and len(row_vals) > email_idx else ([row_email] + row_vals)
-                            row_text_blob = " ".join(str(v) for v in row_vals)
-                            extras = self.extract_additional_fields(row_text_blob)
-                            cleaned.extend([
-                                extras["username"], extras["password"], extras["card_number"],
-                                extras["cvv"], extras["exp_month"], extras["exp_year"],
-                                extras["address"], extras["country"]
-                            ])
-                            parsed_rows.append(cleaned)
+                                if em and em not in ui_emails:
+                                    ui_emails.append(em)
+                            parsed_rows.append(row_vals)
                 elif detected == "pdf":
                     raw_headers, parsed_rows, ui_emails = self.parse_pdf(response.content)
                 elif detected == "js":
@@ -451,7 +369,6 @@ class handler(BaseHTTPRequestHandler):
                 self._send_response(500, {"error": f"Parse failed ({detected}): {parse_err}"})
                 return
 
-            # Persist + notify
             config_id = None
             try:
                 conn = self.get_db_connection()
@@ -461,10 +378,15 @@ class handler(BaseHTTPRequestHandler):
                     (target_url,)
                 )
                 config_id = cursor.fetchone()[0]
-                for em in ui_emails[:500]:
+                items = list(ui_emails[:500])
+                if not items and parsed_rows:
+                    for r in parsed_rows[:500]:
+                        if r and str(r[0]).strip():
+                            items.append(str(r[0])[:500])
+                for item in items:
                     cursor.execute(
                         "INSERT INTO extraction_results (config_id, matched_item) VALUES (%s, %s);",
-                        (config_id, em)
+                        (config_id, item)
                     )
                 conn.commit()
                 cursor.close()
@@ -472,21 +394,35 @@ class handler(BaseHTTPRequestHandler):
             except Exception as db_err:
                 print(f"[db] {db_err}")
 
+            full_text = ""
+            if detected in ("txt", "js", "html"):
+                try:
+                    full_text = response.content.decode("utf-8", errors="ignore")
+                except Exception:
+                    full_text = ""
+
+            preview_rows = parsed_rows[:5000]
             result = {
                 "status": "success",
                 "detected_format": detected,
+                "format": detected,
                 "config_id": config_id,
+                "target": target_url,
                 "emails": ui_emails,
+                "matches": ui_emails,
                 "email_count": len(ui_emails),
+                "count": len(ui_emails),
                 "headers": raw_headers,
-                "rows": parsed_rows[:2000],
+                "rows": preview_rows,
+                "preview": preview_rows,
                 "row_count": len(parsed_rows),
+                "full_text": full_text[:2_000_000] if full_text else "",
+                "content_lines": [r[0] for r in preview_rows] if raw_headers and raw_headers[0] in ("line", "text") else [],
             }
 
-            # Optional Telegram
-            if bot_token and chat_id and ui_emails:
+            if bot_token and chat_id and (ui_emails or parsed_rows):
                 try:
-                    summary = f"Parser: {len(ui_emails)} emails from {target_url} ({detected})"
+                    summary = f"Parser: {len(ui_emails)} emails / {len(parsed_rows)} rows from {target_url} ({detected})"
                     requests.post(
                         f"https://api.telegram.org/bot{bot_token}/sendMessage",
                         json={"chat_id": chat_id, "text": summary[:4000]},
