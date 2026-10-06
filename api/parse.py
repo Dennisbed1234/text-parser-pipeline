@@ -103,7 +103,8 @@ class handler(BaseHTTPRequestHandler):
             return "pdf"
         if url_lower.endswith(".js") or "javascript" in ctype or "ecmascript" in ctype:
             return "js"
-        if url_lower.endswith(".txt") or "text/plain" in ctype:
+        # Plain text / markdown dumps (.txt, .text, .md)
+        if url_lower.endswith((".txt", ".text", ".md", ".markdown")) or "text/plain" in ctype or "text/markdown" in ctype:
             return "txt"
         if url_lower.endswith((".html", ".htm")) or "text/html" in ctype:
             return "html"
@@ -114,6 +115,14 @@ class handler(BaseHTTPRequestHandler):
             return "json"
         if head.startswith(b"<") or b"<html" in head[:500].lower() or b"<!doctype" in head[:500].lower():
             return "html"
+        # No extension / unknown binary-looking headers → treat as plain text when mostly printable
+        sample = response.content[:4000]
+        try:
+            decoded = sample.decode("utf-8", errors="ignore")
+            if decoded.count("<") < 3 and len(decoded.strip()) > 20:
+                return "txt"
+        except Exception:
+            pass
         return "html"
 
     def parse_pdf(self, content_bytes):
@@ -272,7 +281,7 @@ class handler(BaseHTTPRequestHandler):
 
             headers = {
                 "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
-                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,application/pdf,*/*;q=0.8",
+                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,text/plain,text/markdown,application/pdf,*/*;q=0.8",
                 "Accept-Language": "en-US,en;q=0.9",
                 "Referer": "https://www.google.com/"
             }
@@ -363,15 +372,17 @@ class handler(BaseHTTPRequestHandler):
                         header_idx, orig_headers = 0, []
                         for r_idx in range(min(5, sheet.nrows)):
                             row_vals = [self.sanitize_text(sheet.cell_value(r_idx, c)) for c in range(sheet.ncols)]
-                            if len([v for v in row_vals if v]) >= 3:
-                                header_idx, orig_headers = r_idx, row_vals
+                            if any(row_vals):
+                                header_idx = r_idx
+                                orig_headers = row_vals
                                 break
                         if not orig_headers:
-                            orig_headers = [f"col_{i}" for i in range(sheet.ncols)]
+                            continue
                         email_indices = [i for i, h in enumerate(orig_headers) if 'email' in h.lower()]
                         email_idx = email_indices[0] if email_indices else -1
-                        raw_headers = ([orig_headers[email_idx]] + [h for i, h in enumerate(orig_headers) if i != email_idx]) if email_idx != -1 else (['email'] + orig_headers)
-                        raw_headers.extend(["username", "password", "card_number", "cvv", "exp_month", "exp_year", "address", "country"])
+                        if not raw_headers:
+                            raw_headers = ([orig_headers[email_idx]] + [h for i, h in enumerate(orig_headers) if i != email_idx]) if email_idx != -1 else (['email'] + orig_headers)
+                            raw_headers.extend(["username", "password", "card_number", "cvv", "exp_month", "exp_year", "address", "country"])
                         for r_idx in range(header_idx + 1, sheet.nrows):
                             row_vals = [self.sanitize_text(sheet.cell_value(r_idx, c)) for c in range(sheet.ncols)]
                             if all(v == '' for v in row_vals):
@@ -385,7 +396,6 @@ class handler(BaseHTTPRequestHandler):
                                         ui_emails.append(em)
                                     break
                             cleaned = ([row_vals[email_idx]] + [val for i, val in enumerate(row_vals) if i != email_idx]) if email_idx != -1 and len(row_vals) > email_idx else ([row_email] + row_vals)
-                            
                             row_text_blob = " ".join(row_vals)
                             extras = self.extract_additional_fields(row_text_blob)
                             cleaned.extend([
@@ -395,29 +405,23 @@ class handler(BaseHTTPRequestHandler):
                             ])
                             parsed_rows.append(cleaned)
                 elif detected == "xlsx":
-                    wb = openpyxl.load_workbook(io.BytesIO(response.content), data_only=True)
-                    for sheet_name in wb.sheetnames:
-                        sheet = wb[sheet_name]
-                        rows = list(sheet.iter_rows(values_only=True))
-                        if not rows:
+                    wb = openpyxl.load_workbook(io.BytesIO(response.content), data_only=True, read_only=True)
+                    for sheet in wb.worksheets:
+                        rows_iter = sheet.iter_rows(values_only=True)
+                        try:
+                            first = next(rows_iter)
+                        except StopIteration:
                             continue
-                        header_idx, orig_headers = 0, []
-                        for idx, r in enumerate(rows[:5]):
-                            non_empty = [self.sanitize_text(c) for c in r if c is not None and self.sanitize_text(c)]
-                            if len(non_empty) >= 3:
-                                header_idx = idx
-                                orig_headers = [self.sanitize_text(c) if c is not None else f"col_{i}" for i, c in enumerate(r)]
-                                break
-                        if not orig_headers:
-                            orig_headers = [f"col_{i}" for i in range(len(rows[0]))]
+                        orig_headers = [self.sanitize_text(h) for h in first]
                         email_indices = [i for i, h in enumerate(orig_headers) if 'email' in h.lower()]
                         email_idx = email_indices[0] if email_indices else -1
-                        raw_headers = ([orig_headers[email_idx]] + [h for i, h in enumerate(orig_headers) if i != email_idx]) if email_idx != -1 else (['email'] + orig_headers)
-                        raw_headers.extend(["username", "password", "card_number", "cvv", "exp_month", "exp_year", "address", "country"])
-                        for r in rows[header_idx + 1:]:
-                            if all(c is None or self.sanitize_text(c) == '' for c in r):
-                                continue
+                        if not raw_headers:
+                            raw_headers = ([orig_headers[email_idx]] + [h for i, h in enumerate(orig_headers) if i != email_idx]) if email_idx != -1 else (['email'] + orig_headers)
+                            raw_headers.extend(["username", "password", "card_number", "cvv", "exp_month", "exp_year", "address", "country"])
+                        for r in rows_iter:
                             row_vals = [self.sanitize_text(val) for val in r]
+                            if all(v == '' for v in row_vals):
+                                continue
                             row_email = ""
                             for v in row_vals:
                                 em = self.extract_email(v)
@@ -427,8 +431,7 @@ class handler(BaseHTTPRequestHandler):
                                         ui_emails.append(em)
                                     break
                             cleaned = ([row_vals[email_idx]] + [val for i, val in enumerate(row_vals) if i != email_idx]) if email_idx != -1 and len(row_vals) > email_idx else ([row_email] + row_vals)
-                            
-                            row_text_blob = " ".join(row_vals)
+                            row_text_blob = " ".join(str(v) for v in row_vals)
                             extras = self.extract_additional_fields(row_text_blob)
                             cleaned.extend([
                                 extras["username"], extras["password"], extras["card_number"],
@@ -445,103 +448,56 @@ class handler(BaseHTTPRequestHandler):
                 else:
                     raw_headers, parsed_rows, ui_emails = self.parse_html(response.content.decode("utf-8", errors="ignore"))
             except Exception as parse_err:
-                print(f"Multi-format parsing error ({detected}): {parse_err}")
-                try:
-                    text = response.content.decode("utf-8", errors="ignore")
-                    raw_headers = ["email", "username", "password", "card_number", "cvv", "exp_month", "exp_year", "address", "country"]
-                    for em in self.extract_all_emails(text):
-                        if em not in ui_emails:
-                            ui_emails.append(em)
-                        context_line = next((self.sanitize_text(line) for line in text.splitlines() if em in line), "")
-                        extras = self.extract_additional_fields(context_line)
-                        parsed_rows.append([
-                            em, extras["username"], extras["password"], extras["card_number"],
-                            extras["cvv"], extras["exp_month"], extras["exp_year"],
-                            extras["address"], extras["country"]
-                        ])
-                except Exception as fallback_err:
-                    print(f"Fallback extract failed: {fallback_err}")
+                self._send_response(500, {"error": f"Parse failed ({detected}): {parse_err}"})
+                return
 
-            db_url = os.environ.get('POSTGRES_URL')
-            if db_url and ui_emails:
+            # Persist + notify
+            config_id = None
+            try:
                 conn = self.get_db_connection()
                 cursor = conn.cursor()
                 cursor.execute(
-                    "INSERT INTO pipeline_configs (target_url, bot_token, chat_id) VALUES (%s, %s, %s) RETURNING id;",
-                    (target_url, bot_token, chat_id)
+                    "INSERT INTO pipeline_configs (target_url) VALUES (%s) RETURNING id;",
+                    (target_url,)
                 )
                 config_id = cursor.fetchone()[0]
-                cursor.executemany(
-                    "INSERT INTO extraction_results (config_id, matched_item) VALUES (%s, %s);",
-                    [(config_id, email) for email in ui_emails[:25000]]
-                )
+                for em in ui_emails[:500]:
+                    cursor.execute(
+                        "INSERT INTO extraction_results (config_id, matched_item) VALUES (%s, %s);",
+                        (config_id, em)
+                    )
                 conn.commit()
                 cursor.close()
                 conn.close()
+            except Exception as db_err:
+                print(f"[db] {db_err}")
 
-            output_excel_io = io.BytesIO()
-            out_wb = openpyxl.Workbook()
-            out_sheet = out_wb.active
-            out_sheet.title = "Extracted Data"
-            if not raw_headers:
-                raw_headers = ["email"]
-            out_sheet.append([self.sanitize_text(h) for h in raw_headers])
-            for r_vals in parsed_rows:
-                out_sheet.append([self.sanitize_text(v) for v in r_vals])
-            for col in out_sheet.columns:
-                max_len = max(len(str(cell.value or '')) for cell in col)
-                col_letter = openpyxl.utils.get_column_letter(col[0].column)
-                out_sheet.column_dimensions[col_letter].width = max(max_len * 2, 25)
-            out_wb.save(output_excel_io)
-            output_excel_io.seek(0)
-
-            smtp_host = os.environ.get('SMTP_HOST')
-            smtp_port = int(os.environ.get('SMTP_PORT', 587))
-            smtp_user = os.environ.get('SMTP_USER')
-            smtp_password = os.environ.get('SMTP_PASSWORD')
-            sender_email = os.environ.get('SENDER_EMAIL', smtp_user)
-            if admin_email and smtp_host and smtp_user and smtp_password:
-                try:
-                    msg = MIMEMultipart()
-                    msg['Subject'] = f"[Max Report] {detected.upper()} extract: {len(parsed_rows):,} rows"
-                    msg['From'] = sender_email
-                    msg['To'] = admin_email
-                    msg.attach(MIMEText(f"<p>Format: <b>{detected}</b></p><p>URL: {target_url}</p><p>Rows: {len(parsed_rows):,} | Emails: {len(ui_emails):,}</p>", 'html'))
-                    attachment = MIMEBase('application', 'vnd.openxmlformats-officedocument.spreadsheetml.sheet')
-                    attachment.set_payload(output_excel_io.read())
-                    encoders.encode_base64(attachment)
-                    attachment.add_header('Content-Disposition', 'attachment', filename='extracted_report.xlsx')
-                    msg.attach(attachment)
-                    server = smtplib.SMTP(smtp_host, smtp_port)
-                    server.starttls()
-                    server.login(smtp_user, smtp_password)
-                    server.sendmail(sender_email, admin_email, msg.as_string())
-                    server.quit()
-                except Exception as email_err:
-                    print(f"Email dispatch failed: {email_err}")
-
-            self._send_response(200, {
+            result = {
                 "status": "success",
-                "target": target_url,
-                "format": detected,
-                "matches": ui_emails,
-                "count": len(ui_emails),
-                "rows": len(parsed_rows),
-                "headers": raw_headers or ["email"],
-                "preview": parsed_rows[:300],
-            })
+                "detected_format": detected,
+                "config_id": config_id,
+                "emails": ui_emails,
+                "email_count": len(ui_emails),
+                "headers": raw_headers,
+                "rows": parsed_rows[:2000],
+                "row_count": len(parsed_rows),
+            }
 
-        except requests.exceptions.Timeout:
-            self._send_response(504, {"error": "Request to target URL timed out"})
+            # Optional Telegram
+            if bot_token and chat_id and ui_emails:
+                try:
+                    summary = f"Parser: {len(ui_emails)} emails from {target_url} ({detected})"
+                    requests.post(
+                        f"https://api.telegram.org/bot{bot_token}/sendMessage",
+                        json={"chat_id": chat_id, "text": summary[:4000]},
+                        timeout=15,
+                    )
+                except Exception as tg_err:
+                    print(f"[telegram] {tg_err}")
+
+            self._send_response(200, result)
         except Exception as e:
             self._send_response(500, {"error": str(e)})
-
-    def _send_response(self, status_code, data):
-        self.send_response(status_code)
-        self.send_header('Content-Type', 'application/json')
-        self.send_header('Access-Control-Allow-Origin', '*')
-        self.end_headers()
-        self.wfile.write(json.dumps(data).encode('utf-8'))
 
     def do_OPTIONS(self):
         self.send_response(200)
@@ -549,3 +505,14 @@ class handler(BaseHTTPRequestHandler):
         self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
         self.send_header('Access-Control-Allow-Headers', 'Content-Type')
         self.end_headers()
+
+    def _send_response(self, status, data):
+        body = json.dumps(data, default=str).encode('utf-8')
+        self.send_response(status)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Access-Control-Allow-Origin', '*')
+        self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
+        self.send_header('Access-Control-Allow-Headers', 'Content-Type')
+        self.end_headers()
+        self.wfile.write(body)
