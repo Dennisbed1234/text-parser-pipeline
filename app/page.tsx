@@ -67,6 +67,18 @@ export default function AdminDashboard() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const trimmed = url.trim();
+    if (!trimmed) {
+      setStatus({ type: 'error', text: 'Paste a target URL first.' });
+      return;
+    }
+    if (!/^https?:\/\//i.test(trimmed)) {
+      setStatus({
+        type: 'error',
+        text: 'URL must start with http:// or https://',
+      });
+      return;
+    }
     setLoading(true);
     setProgress(12);
     setStatus({ type: 'info', text: 'Scanning target · detecting format…' });
@@ -83,7 +95,7 @@ export default function AdminDashboard() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          url,
+          url: trimmed,
           bot_token: botToken,
           chat_id: chatId,
           admin_email: adminEmail,
@@ -107,7 +119,7 @@ export default function AdminDashboard() {
           : []);
 
       const next: ExtractResult = {
-        target: data.target || url,
+        target: data.target || trimmed,
         matches: emails,
         count: data.count ?? data.email_count ?? emails.length,
         format: data.format || data.detected_format,
@@ -319,11 +331,13 @@ export default function AdminDashboard() {
             </button>
           </div>
 
-          <form onSubmit={handleSubmit}>
+          <form onSubmit={handleSubmit} noValidate>
             <label className="field">
               Source
               <input
-                type="url"
+                type="text"
+                inputMode="url"
+                autoComplete="url"
                 value={url}
                 onChange={(e) => setUrl(e.target.value)}
                 placeholder="https://example.com/data.txt"
@@ -543,7 +557,9 @@ export default function AdminDashboard() {
                             type="button"
                             className="small"
                             onClick={async () => {
-                              await navigator.clipboard.writeText(row.map((c) => String(c ?? '')).join('\t'));
+                              await navigator.clipboard.writeText(
+                                row.map((c) => String(c ?? '')).join('\t')
+                              );
                               setStatus({ type: 'success', text: 'Row copied.' });
                             }}
                           >
@@ -560,67 +576,41 @@ export default function AdminDashboard() {
 
           {tab === 'content' && (
             <div className="email-list">
-              {!contentLines.length && !fullText.trim() ? (
-                <div className="empty-results">No plain-text content returned.</div>
-              ) : (
-                <>
-                  <div style={{ marginBottom: 10 }}>
-                    <button
-                      type="button"
-                      className="small"
-                      onClick={async () => {
-                        const body = fullText.trim() || contentLines.join('\n');
-                        await navigator.clipboard.writeText(body);
-                        setStatus({ type: 'success', text: 'Full content copied.' });
-                      }}
-                    >
-                      Copy entire file
-                    </button>
+              {fullText.trim() ? (
+                <pre style={{ whiteSpace: 'pre-wrap', fontSize: 12, margin: 0 }}>{fullText}</pre>
+              ) : visibleLines.length ? (
+                visibleLines.map((line, i) => (
+                  <div className="email-item" key={i}>
+                    <span style={{ wordBreak: 'break-word' }}>{line}</span>
                   </div>
-                  {(visibleLines.length ? visibleLines : fullText.split(/\r?\n/).filter(Boolean)).map(
-                    (line, i) => (
-                      <label className="email-item" key={`${i}-${line.slice(0, 24)}`}>
-                        <span style={{ flex: 1, wordBreak: 'break-all' }}>{line}</span>
-                        <button
-                          type="button"
-                          className="small"
-                          onClick={async (ev) => {
-                            ev.preventDefault();
-                            await navigator.clipboard.writeText(line);
-                            setStatus({ type: 'success', text: 'Line copied.' });
-                          }}
-                        >
-                          Copy
-                        </button>
-                      </label>
-                    )
-                  )}
-                </>
+                ))
+              ) : (
+                <div className="empty-results">No full content for this run.</div>
               )}
             </div>
           )}
         </section>
 
         {history.length > 0 && (
-          <section style={{ marginTop: 22 }}>
-            <div className="eyebrow">AUDIT TRAIL</div>
-            <div className="history-grid">
+          <section className="history">
+            <div className="section-heading">
+              <div>
+                <h2>Recent runs</h2>
+                <p>Reuse a previous target URL.</p>
+              </div>
+            </div>
+            <div className="history-list">
               {history.map((h) => (
-                <article className="history-card" key={h.id}>
-                  <div className="history-meta">
-                    <span>#{h.id}</span>
-                    <span>{(h.matches || []).length} items</span>
-                  </div>
-                  <p>{h.target_url}</p>
-                  <div className="history-meta">
+                <article className="history-item" key={h.id}>
+                  <div>
+                    <strong>{h.target_url}</strong>
                     <span>{h.created_at}</span>
+                  </div>
+                  <div className="button-row" style={{ marginTop: 0 }}>
                     <button
                       type="button"
                       className="small"
-                      onClick={() => {
-                        setUrl(h.target_url);
-                        setStatus({ type: 'info', text: 'URL loaded from history.' });
-                      }}
+                      onClick={() => setUrl(h.target_url)}
                     >
                       Reuse
                     </button>
